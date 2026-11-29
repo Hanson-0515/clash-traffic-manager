@@ -1,0 +1,1387 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clash 分流与流量管家</title>
+  <style>
+    :root {
+      --bg: #f3f5f9;
+      --card: #ffffff;
+      --card-hover: #f9fbff;
+      --border: #e3e8f0;
+      --text: #162033;
+      --muted: #64748b;
+      --clash: #635bff;
+      --clash-soft: #eef0ff;
+      --clash-border: #c7c9ff;
+      --wifi: #10b981;
+      --wifi-soft: #ecfdf5;
+      --wifi-border: #a7f3d0;
+      --warn-bg: #fff8eb;
+      --warn-border: #fcd34d;
+      --warn-text: #92400e;
+      --danger-bg: #fef2f2;
+      --danger-border: #fca5a5;
+      --danger-text: #991b1b;
+      --shadow: 0 6px 24px rgba(15, 23, 42, 0.05);
+      --radius: 16px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding-bottom: 48px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 20px 20px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-logo {
+      width: 44px; height: 44px; border-radius: 13px;
+      background: linear-gradient(135deg, #635bff 0%, #10b981 100%);
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font-size: 22px;
+      box-shadow: 0 6px 16px rgba(99, 91, 255, 0.25);
+    }
+    .brand h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.2px; }
+    .status-row {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 12.5px; color: var(--muted); margin-top: 2px; flex-wrap: wrap;
+    }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block; }
+    .status-dot.ok { background: #10b981; box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18); }
+    .status-dot.err { background: #ef4444; box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.18); }
+
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn-ghost {
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+      padding: 7px 13px; border-radius: 10px; font-size: 12.5px; font-weight: 500;
+      cursor: pointer; transition: all 0.15s ease;
+    }
+    .btn-ghost:hover { background: #eef2f7; }
+    .btn-ghost.danger:hover { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+
+    .quota-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 7px 14px; font-size: 12px; display: flex; align-items: center; gap: 10px;
+    }
+    .quota-bar-wrap { width: 86px; height: 7px; background: #e2e8f0; border-radius: 99px; overflow: hidden; }
+    .quota-bar-fill { height: 100%; background: linear-gradient(90deg, #635bff, #8b5cf6); border-radius: 99px; }
+
+    /* Warnings */
+    .warnings-box { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+    .warn-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      padding: 12px 16px; border-radius: 13px; background: var(--warn-bg);
+      border: 1px solid var(--warn-border); color: var(--warn-text); flex-wrap: wrap;
+    }
+    .warn-item.high { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
+    .warn-item-title { font-size: 13.5px; font-weight: 600; }
+    .warn-item-desc { font-size: 12px; opacity: 0.88; margin-top: 2px; }
+    .warn-btn {
+      border: none; background: #d97706; color: #fff; padding: 7px 14px;
+      border-radius: 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    .warn-item.high .warn-btn { background: #dc2626; }
+
+    /* 3-Column Overview Grid: Total + Clash + Wi-Fi */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 920px) {
+      .stats-grid { grid-template-columns: 1fr; }
+    }
+
+    .stat-card {
+      background: var(--card);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      border: 1.5px solid var(--border);
+    }
+    .stat-card.total-card {
+      border-color: #cbd5e1;
+      background: linear-gradient(180deg, #f8fafc 0%, #ffffff 70%);
+    }
+    .stat-card.clash-card {
+      border-color: var(--clash-border);
+      background: linear-gradient(180deg, #fafaff 0%, #ffffff 70%);
+    }
+    .stat-card.wifi-card {
+      border-color: var(--wifi-border);
+      background: linear-gradient(180deg, #f5fdfa 0%, #ffffff 70%);
+    }
+
+    .stat-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 6px; }
+    .stat-label { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .total-card .stat-label { color: #1e293b; }
+    .clash-card .stat-label { color: #4338ca; }
+    .wifi-card .stat-label { color: #047857; }
+
+    .speed-pill {
+      font-size: 11.5px; font-weight: 600; padding: 2.5px 9px; border-radius: 99px;
+      font-variant-numeric: tabular-nums;
+    }
+    .clash-card .speed-pill { background: var(--clash-soft); color: var(--clash); }
+    .wifi-card .speed-pill { background: var(--wifi-soft); color: #059669; }
+    .total-card .speed-pill { background: #e2e8f0; color: #334155; cursor: pointer; }
+
+    .dual-metric-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      padding: 8px 0;
+      border-top: 1px dashed var(--border);
+      border-bottom: 1px dashed var(--border);
+      margin-bottom: 8px;
+    }
+    .metric-col small {
+      display: block;
+      font-size: 11.5px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .metric-num {
+      font-size: 23px;
+      font-weight: 800;
+      letter-spacing: -0.4px;
+      font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+    .clash-card .metric-num { color: #312e81; }
+    .wifi-card .metric-num { color: #065f46; }
+    .total-card .metric-num { color: #0f172a; }
+
+    .stat-sub {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11.8px; color: var(--muted); flex-wrap: wrap; gap: 6px;
+    }
+    .billed-badge {
+      background: #fef3c7; color: #92400e; padding: 2px 7px;
+      border-radius: 6px; font-weight: 600; font-size: 11px;
+    }
+
+    /* Daily History Drawer */
+    .days-drawer {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px 18px; margin-bottom: 16px; display: none;
+    }
+    .days-drawer.open { display: block; }
+    .days-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+    .days-table th, .days-table td {
+      padding: 7px 10px; text-align: left; border-bottom: 1px solid #f1f5f9;
+      font-variant-numeric: tabular-nums;
+    }
+    .days-table th { color: var(--muted); font-weight: 600; }
+
+    /* Auto-Pilot Hero Card */
+    .autopilot-card {
+      background: linear-gradient(135deg, #eef2ff 0%, #ecfdf5 100%);
+      border: 1.5px solid #a5b4fc;
+      border-radius: var(--radius);
+      padding: 16px 20px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+    .autopilot-card.on {
+      border-color: #10b981;
+      background: linear-gradient(135deg, #ecfdf5 0%, #eef2ff 100%);
+    }
+    .ap-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    }
+    .ap-badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+    .ap-guard-pill {
+      font-size: 11.5px; background: rgba(255,255,255,0.85); border: 1px solid rgba(100,116,139,0.22);
+      padding: 2px 9px; border-radius: 99px; color: #334155; font-weight: 500;
+    }
+    .ap-logs {
+      margin-top: 12px; padding-top: 10px; border-top: 1px dashed rgba(100,116,139,0.28);
+      font-size: 12px; display: none;
+    }
+    .ap-logs.open { display: block; }
+    .ap-log-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 8px; border-radius: 8px; background: rgba(255,255,255,0.7); margin-bottom: 5px; gap: 8px;
+    }
+
+    /* Section & Presets */
+    .section-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); margin-bottom: 16px;
+    }
+    .section-title { font-size: 15px; font-weight: 700; margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between; }
+    .section-desc { font-size: 12.5px; color: var(--muted); margin-bottom: 14px; }
+
+    .presets-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(305px, 1fr)); gap: 10px; }
+    .preset-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border);
+      background: #fcfdff; cursor: pointer; transition: 0.15s;
+    }
+    .preset-item.active { border-color: var(--wifi-border); background: #f2fdf8; }
+    .preset-info h4 { font-size: 13.5px; font-weight: 600; color: var(--text); }
+    .preset-info p { font-size: 11.8px; color: var(--muted); margin-top: 2px; }
+
+    .switch { position: relative; width: 46px; height: 26px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; inset: 0; background-color: #cbd5e1; border-radius: 99px; transition: 0.2s; cursor: pointer; }
+    .slider:before {
+      position: absolute; content: ""; height: 22px; width: 22px; left: 2px; bottom: 2px;
+      background-color: white; border-radius: 50%; transition: 0.2s; box-shadow: 0 2px 5px rgba(0,0,0,0.18);
+    }
+    .switch input:checked + .slider { background-color: var(--wifi); }
+    .switch input:checked + .slider:before { transform: translateX(20px); }
+
+    /* Tabs & Filters */
+    .tabs-bar { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; }
+    .tab-btn {
+      border: none; background: transparent; color: var(--muted); font-size: 14px; font-weight: 600;
+      padding: 8px 16px; border-radius: 10px; cursor: pointer; transition: all 0.15s;
+    }
+    .tab-btn:hover { background: #eef2f7; color: var(--text); }
+    .tab-btn.active { background: var(--text); color: #fff; }
+
+    .filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+    .pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .pill {
+      border: 1px solid var(--border); background: #f8fafc; color: var(--muted);
+      padding: 5px 12px; border-radius: 99px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+    }
+    .pill.active { background: #e0e7ff; border-color: #a5b4fc; color: #3730a3; font-weight: 600; }
+    .pill.scope-pill.active { background: #0f172a; border-color: #0f172a; color: #fff; }
+
+    .search-input {
+      border: 1px solid var(--border); border-radius: 10px; padding: 7px 12px;
+      font-size: 13px; width: 220px; outline: none; background: #f8fafc;
+    }
+    .search-input:focus { border-color: var(--clash); background: #fff; }
+
+    /* Rows */
+    .item-list { display: flex; flex-direction: column; gap: 8px; }
+    .item-row {
+      border: 1px solid var(--border); border-radius: 13px; padding: 12px 15px;
+      background: #fff; transition: border-color 0.15s, background 0.15s;
+    }
+    .item-row:hover { border-color: #cbd5e1; background: var(--card-hover); }
+    .row-main {
+      display: grid;
+      grid-template-columns: minmax(240px, 1.45fr) minmax(220px, 1.15fr) auto;
+      align-items: center;
+      gap: 14px;
+    }
+    @media (max-width: 860px) { .row-main { grid-template-columns: 1fr; } }
+
+    .app-cell { display: flex; align-items: flex-start; gap: 11px; min-width: 0; cursor: pointer; }
+    .app-emoji {
+      width: 38px; height: 38px; border-radius: 10px; background: #f1f5f9;
+      display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0; margin-top: 2px;
+    }
+    .app-title-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .app-name { font-size: 14px; font-weight: 600; color: var(--text); }
+    .live-badge { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: #dcfce7; color: #15803d; font-weight: 600; }
+    .preset-tag { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+    .manual-tag { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+    .origin-tag { font-size: 11.5px; padding: 1.5px 8px; border-radius: 6px; background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; font-weight: 600; }
+    .app-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .advice-line {
+      font-size: 11.8px; margin-top: 4px; padding: 3px 8px; border-radius: 7px;
+      display: inline-block; font-weight: 500; line-height: 1.4;
+    }
+    .advice-wifi { background: #ecfdf5; color: #065f46; }
+    .advice-proxy { background: #eef0ff; color: #3730a3; }
+    .advice-auto { background: #eff6ff; color: #1e40af; }
+    .advice-warn { background: #fff8eb; color: #92400e; }
+
+    .dual-bars { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .bar-line { display: flex; align-items: center; gap: 8px; }
+    .bar-tag { width: 64px; font-size: 11.5px; font-weight: 600; flex-shrink: 0; }
+    .bar-tag.c { color: var(--clash); }
+    .bar-tag.w { color: #059669; }
+    .bar-track { flex: 1; height: 7px; background: #edf2f7; border-radius: 99px; overflow: hidden; min-width: 50px; }
+    .bar-fill-c { height: 100%; background: linear-gradient(90deg, #635bff, #818cf8); border-radius: 99px; }
+    .bar-fill-w { height: 100%; background: linear-gradient(90deg, #10b981, #34d399); border-radius: 99px; }
+    .bar-val { min-width: 82px; text-align: right; font-weight: 600; color: var(--text); }
+
+    .seg-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+    @media (max-width: 860px) { .seg-wrap { align-items: flex-start; } }
+    .seg-group { display: inline-flex; background: #f1f5f9; padding: 3px; border-radius: 10px; gap: 2px; }
+    .seg-btn {
+      border: none; background: transparent; color: #475569; font-size: 12px; font-weight: 600;
+      padding: 6px 11px; border-radius: 8px; cursor: pointer; transition: all 0.14s ease; white-space: nowrap;
+    }
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active-wifi { background: var(--wifi); color: #fff; box-shadow: 0 2px 6px rgba(16, 185, 129, 0.3); }
+    .seg-btn.active-auto { background: #ffffff; color: var(--text); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08); }
+    .seg-btn.active-proxy { background: var(--clash); color: #fff; box-shadow: 0 2px 6px rgba(99, 91, 255, 0.3); }
+    .unlock-link { font-size: 11px; color: #635bff; background: none; border: none; cursor: pointer; text-decoration: underline; }
+
+    /* Host Breakdown Drawer with Chinese Descriptions */
+    .host-drawer { margin-top: 11px; padding-top: 10px; border-top: 1px dashed var(--border); font-size: 12px; display: none; }
+    .host-drawer.open { display: block; }
+    .host-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 7px 10px; border-radius: 8px; gap: 10px; flex-wrap: wrap;
+    }
+    .host-item:nth-child(odd) { background: #f8fafc; }
+    .host-desc-badge {
+      display: inline-block; margin-left: 8px; padding: 1.5px 8px; border-radius: 6px;
+      background: #eef2ff; color: #3730a3; font-size: 11.5px; font-weight: 500;
+    }
+    .host-mini-btn {
+      border: 1px solid var(--border); background: #fff; padding: 3px 8px;
+      border-radius: 6px; font-size: 11px; cursor: pointer;
+    }
+    .host-mini-btn:hover { background: #eef2f7; }
+
+    .domain-form { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+    .domain-form input, .domain-form select { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13px; background: #fff; }
+    .btn-primary { border: none; background: var(--clash); color: #fff; padding: 8px 16px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .groups-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; margin-top: 12px; }
+    .group-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: #fcfdff; }
+    .group-card label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    .group-card select { width: 100%; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); font-size: 12.5px; background: #fff; }
+
+    .toast {
+      position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%) translateY(20px);
+      background: #1e293b; color: #fff; padding: 10px 20px; border-radius: 99px;
+      font-size: 13px; font-weight: 500; box-shadow: 0 10px 30px rgba(0,0,0,0.22);
+      opacity: 0; pointer-events: none; transition: all 0.22s ease; z-index: 999;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .empty-hint { text-align: center; padding: 36px 16px; color: var(--muted); font-size: 13.5px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- 1. 顶部栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">🧭</div>
+        <div>
+          <h1>Clash 分流与流量管家</h1>
+          <div class="status-row">
+            <span class="status-dot" id="connDot"></span>
+            <span id="connText">正在自动连接 Clash Verge...</span>
+            <span id="ruleCountBadge"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <div class="quota-card" id="quotaCard" style="display:none;">
+          <div>
+            <div style="font-weight:600;" id="quotaTitle">机场套餐</div>
+            <div style="color:var(--muted);font-size:11px;" id="quotaDetail"></div>
+          </div>
+          <div class="quota-bar-wrap">
+            <div class="quota-bar-fill" id="quotaBar" style="width:0%"></div>
+          </div>
+        </div>
+        <button class="btn-ghost" id="btnRescan">🔄 刷新软件</button>
+        <button class="btn-ghost" id="btnResetStats">🧹 清零统计</button>
+        <button class="btn-ghost danger" id="btnRestore">⏪ 恢复初始</button>
+      </div>
+    </header>
+
+    <!-- 2. 智能省流诊断提醒 -->
+    <div class="warnings-box" id="warningsBox"></div>
+
+    <!-- 3. 三栏流量大看板：全网总流量 + Clash 流量 + 家里 Wi-Fi 流量（均含今日 & 累计） -->
+    <section class="stats-grid">
+      <div class="stat-card total-card">
+        <div class="stat-header">
+          <div class="stat-label">📊 电脑总耗用流量（Clash + Wi-Fi）</div>
+          <button class="speed-pill" id="btnToggleDays" style="border:none;">📅 查看每日记录 ▼</button>
+        </div>
+        <div class="dual-metric-row">
+          <div class="metric-col">
+            <small>📅 今日总共已用</small>
+            <div class="metric-num" id="todayGrandBig">0 MB</div>
+          </div>
+          <div class="metric-col">
+            <small>📚 历史累计总用</small>
+            <div class="metric-num" id="totalGrandBig">0 MB</div>
+          </div>
+        </div>
+        <div class="stat-sub">
+          <span id="grandSplitText">今日省流占比：计算中...</span>
+        </div>
+      </div>
+
+      <div class="stat-card clash-card">
+        <div class="stat-header">
+          <div class="stat-label">🚀 花费 Clash 加速器流量</div>
+          <div class="speed-pill" id="clashSpeedPill">↓ 0 B/s · ↑ 0 B/s</div>
+        </div>
+        <div class="dual-metric-row">
+          <div class="metric-col">
+            <small>📅 今日 Clash 已用</small>
+            <div class="metric-num" id="todayClashBig">0 MB</div>
+          </div>
+          <div class="metric-col">
+            <small>📚 累计 Clash 总用</small>
+            <div class="metric-num" id="clashTotalBig">0 MB</div>
+          </div>
+        </div>
+        <div class="stat-sub">
+          <span id="clashDlUlText">今日下载 0 B · 上传 0 B</span>
+          <span class="billed-badge" id="clashBilledBadge" style="display:none;"></span>
+        </div>
+      </div>
+
+      <div class="stat-card wifi-card">
+        <div class="stat-header">
+          <div class="stat-label">🏠 走家里 Wi-Fi 流量（0扣费）</div>
+          <div class="speed-pill" id="wifiSpeedPill">↓ 0 B/s · ↑ 0 B/s</div>
+        </div>
+        <div class="dual-metric-row">
+          <div class="metric-col">
+            <small>📅 今日 Wi-Fi 已用</small>
+            <div class="metric-num" id="todayWifiBig">0 MB</div>
+          </div>
+          <div class="metric-col">
+            <small>📚 累计 Wi-Fi 总用</small>
+            <div class="metric-num" id="wifiTotalBig">0 MB</div>
+          </div>
+        </div>
+        <div class="stat-sub">
+          <span id="wifiDlUlText">今日下载 0 B · 上传 0 B</span>
+          <span style="color:#059669;font-weight:600;">直连自家宽带</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 每日流量历史记录抽屉 -->
+    <div class="days-drawer" id="daysDrawer">
+      <div style="font-weight:700;font-size:14px;">📅 最近每日流量账单（每天 00:00 自动开启新一天统计）</div>
+      <table class="days-table">
+        <thead>
+          <tr>
+            <th>日期</th>
+            <th>📊 当日总流量</th>
+            <th>🚀 花费 Clash 流量</th>
+            <th>🏠 走家里 Wi-Fi 流量</th>
+          </tr>
+        </thead>
+        <tbody id="daysTableBody"></tbody>
+      </table>
+    </div>
+
+    <!-- 4. 全自动智能切换（自动驾驶模式）主卡片 -->
+    <section class="autopilot-card" id="autopilotCard">
+      <div class="ap-top">
+        <div style="flex:1;min-width:260px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:16px;font-weight:800;color:#1e293b;">🤖 全自动智能切换模式（自动帮你切换三档分流）</span>
+            <button class="btn-ghost" id="btnToggleApLogs" style="padding:3px 10px;font-size:11.5px;">📋 查看自动操作记录 ▼</button>
+            <button type="button" class="btn-ghost" id="btnReprobeNetwork" disabled>重新检测当前网络</button>
+          </div>
+          <p style="font-size:12.5px;color:#475569;margin-top:4px;">
+            开启后，管家会对识别到的下载域名进行直连握手检测。通过的域名会加入直连规则。检测到换网后，管家会清除旧的自动判断并重新检测。
+          </p>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span id="autopilotStatusLabel" style="font-size:13px;font-weight:700;color:#475569;">当前未开启</span>
+          <label class="switch">
+            <input type="checkbox" id="autopilotToggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="ap-logs" id="apLogsDrawer">
+        <div style="font-weight:600;color:#334155;margin-bottom:6px;">最近自动托管操作（如某条不合心意，点「撤销」即可恢复且不再自动管它）：</div>
+        <div id="apLogsList"></div>
+      </div>
+    </section>
+
+    <!-- 5. 一键省流固定开关 -->
+    <section class="section-card">
+      <div class="section-title"><span>🛡️ 常用分类一键锁死 Wi-Fi 开关</span></div>
+      <div class="section-desc">开启分流后，管家将规则送入 Clash 内核。原订阅和 Clash 脚本保留。</div>
+
+      <div class="presets-grid">
+        <label class="preset-item" id="presetCard_fallback_direct">
+          <div class="preset-info">
+            <h4>🐟 陌生/认不出的软件与网址 → 一律走家里 Wi-Fi</h4>
+            <p>最省流兜底！只让明确的外网和你指定走加速器的软件翻墙</p>
+          </div>
+          <div class="switch"><input type="checkbox" data-preset="fallback_direct" /><span class="slider"></span></div>
+        </label>
+
+        <label class="preset-item" id="presetCard_apple_direct">
+          <div class="preset-info">
+            <h4>🍎 苹果 iCloud 同步与系统更新 → 走家里 Wi-Fi</h4>
+            <p>防止 Mac 后台自动同步相册/云盘、App Store 下载偷偷吃掉几个 GB 流量</p>
+          </div>
+          <div class="switch"><input type="checkbox" data-preset="apple_direct" /><span class="slider"></span></div>
+        </label>
+
+        <label class="preset-item" id="presetCard_domestic_hogs_direct">
+          <div class="preset-info">
+            <h4>📱 国内日常软件（微信/迅雷/网盘/B站/抖音）→ 走家里 Wi-Fi</h4>
+            <p>把电脑上的国内社交、视频、下载软件强制锁死在自家 Wi-Fi</p>
+          </div>
+          <div class="switch"><input type="checkbox" data-preset="domestic_hogs_direct" /><span class="slider"></span></div>
+        </label>
+
+        <label class="preset-item" id="presetCard_audio_managers_direct">
+          <div class="preset-info">
+            <h4>🎹 音乐音源与插件下载器（Splice/NI/Waves/Cubase）→ 走家里 Wi-Fi</h4>
+            <p>专门保护大型音源采样库下载（动辄几十 GB）不走代理流量</p>
+          </div>
+          <div class="switch"><input type="checkbox" data-preset="audio_managers_direct" /><span class="slider"></span></div>
+        </label>
+
+        <label class="preset-item" id="presetCard_large_traffic_alerts">
+          <div class="preset-info">
+            <h4>Clash 大流量提醒</h4>
+            <p>同一软件持续用节点上传或下载，每累计约 500 MiB 提醒一次。</p>
+          </div>
+          <div class="switch">
+            <input type="checkbox" data-preset="large_traffic_alerts" />
+            <span class="slider"></span>
+          </div>
+        </label>
+
+        <label class="preset-item" id="presetCard_model_mirrors_direct">
+          <div class="preset-info">
+            <h4>🤗 国内 AI 模型与云存储镜像（hf-mirror 等）→ 走家里 Wi-Fi</h4>
+            <p>防止下载大模型权重或国内云存储文件时误走美国节点</p>
+          </div>
+          <div class="switch"><input type="checkbox" data-preset="model_mirrors_direct" /><span class="slider"></span></div>
+        </label>
+      </div>
+    </section>
+
+    <section class="section-card" id="trafficAlerts" hidden>
+      <h3 style="font-size:14.5px;margin-bottom:8px;">近期 Clash 大流量提醒</h3>
+      <div class="item-list" id="trafficAlertsList"></div>
+    </section>
+
+    <p id="rulesError" role="status" hidden style="margin:12px 0;color:#b91c1c;"></p>
+
+    <!-- 6. 主标签面板 -->
+    <section class="section-card">
+      <div class="tabs-bar">
+        <button class="tab-btn active" data-tab="traffic">📊 流量账单（谁花了 Clash 流量 vs 家里 Wi-Fi）</button>
+        <button class="tab-btn" data-tab="apps">🎛️ 电脑全部软件开关</button>
+        <button class="tab-btn" data-tab="domains">🌐 单独指定网址 & 节点倍率</button>
+      </div>
+
+      <!-- TAB 1: 流量账单 -->
+      <div id="tab_traffic">
+        <div class="filter-bar">
+          <div class="pills">
+            <div id="scopePills" style="display:inline-flex;gap:4px;margin-right:8px;padding-right:8px;border-right:1px solid var(--border);">
+              <button class="pill scope-pill active" data-scope="today">📅 看今日流量</button>
+              <button class="pill scope-pill" data-scope="all">📚 看历史累计</button>
+            </div>
+            <div id="trafficFilterPills" style="display:inline-flex;gap:6px;flex-wrap:wrap;">
+              <button class="pill active" data-tfilter="all">全部项目</button>
+              <button class="pill" data-tfilter="clash">🚀 只看花了 Clash 的</button>
+              <button class="pill" data-tfilter="wifi">🏠 只看走家里 Wi-Fi 的</button>
+              <button class="pill" data-tfilter="active">🟢 当前正在联网</button>
+            </div>
+          </div>
+          <input type="text" class="search-input" id="trafficSearch" placeholder="🔍 搜软件、网址或用途..." />
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+          💡 点击任意一行可展开查看<b>每一个网址具体是干什么用的中文说明</b>；右侧按钮随时可手动固定或交由自动托管。
+        </div>
+        <div class="item-list" id="trafficList"></div>
+      </div>
+
+      <!-- TAB 2: 全部软件开关 -->
+      <div id="tab_apps" style="display:none;">
+        <div class="filter-bar">
+          <div class="pills" id="appCatPills">
+            <button class="pill active" data-acat="all">全部软件</button>
+            <button class="pill" data-acat="custom">📌 已手动固定</button>
+            <button class="pill" data-acat="domestic">💬 国内常用</button>
+            <button class="pill" data-acat="audio">🎹 音乐与音源</button>
+            <button class="pill" data-acat="ai_foreign">✨ AI 与海外</button>
+            <button class="pill" data-acat="game">🎮 游戏</button>
+            <button class="pill" data-acat="browser">🌐 浏览器</button>
+            <button class="pill" data-acat="other">📦 其他软件</button>
+          </div>
+          <input type="text" class="search-input" id="appSearch" placeholder="🔍 搜索电脑里的软件..." />
+        </div>
+        <div class="item-list" id="appsList"></div>
+      </div>
+
+      <!-- TAB 3: 网址与节点组 -->
+      <div id="tab_domains" style="display:none;">
+        <h3 style="font-size:14.5px;margin-bottom:6px;">🌐 单独指定某个网址走哪边</h3>
+        <p style="font-size:12.5px;color:var(--muted);margin-bottom:12px;">
+          输入域名选择流向，点添加即刻自动写进 Clash Verge：
+        </p>
+        <div class="domain-form">
+          <input type="text" id="domInput" placeholder="例如 huggingface.co 或 steampowered.com" style="flex:1;min-width:240px;" />
+          <select id="domPolicy">
+            <option value="DIRECT">🏠 强制走家里 Wi-Fi</option>
+            <option value="PROXY">🚀 强制走 Clash 加速器</option>
+          </select>
+          <button class="btn-primary" id="btnAddDomain">➕ 添加并载入内核</button>
+        </div>
+        <div class="item-list" id="domainsList" style="margin-bottom:24px;"></div>
+
+        <h3 style="font-size:14.5px;margin-bottom:6px;padding-top:14px;border-top:1px solid var(--border);">⚡ Clash Verge 当前节点组检查（远离 2x / 3x 高倍率节点更省流量）</h3>
+        <p style="font-size:12.5px;color:var(--muted);">名字里带 <b>2x / 3x</b> 的节点代表多倍扣流量，可在此直接切回 1倍节点：</p>
+        <label class="preset-item" id="presetCard_automatic_node_failover" style="margin:10px 0;">
+          <div class="preset-info">
+            <h4>节点故障自动切换</h4>
+            <p>当前节点连续三次检测失败后，按美国、日本、新加坡顺序选择可用备用节点。</p>
+            <p id="nodeHealthStatus" role="status"></p>
+          </div>
+          <div class="switch"><input type="checkbox" data-preset="automatic_node_failover" /><span class="slider"></span></div>
+        </label>
+        <div class="groups-grid" id="groupsGrid"></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let STATE = null;
+    let currentTab = 'traffic';
+    let trafficScope = 'today'; // 'today' | 'all'
+    let trafficFilter = 'all';
+    let appCatFilter = 'all';
+    const expandedKeys = new Set();
+
+    function fmtBytes(b) {
+      if (!b || b <= 0) return '0 B';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0, val = b;
+      while (val >= 1024 && i < units.length - 1) { val /= 1024; i++; }
+      return (val >= 100 || i === 0 ? val.toFixed(0) : val.toFixed(i >= 3 ? 2 : 1)) + ' ' + units[i];
+    }
+
+    function fmtSpeed(bps) {
+      if (!bps || bps < 64) return '0 B/s';
+      return fmtBytes(bps) + '/s';
+    }
+
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+    }
+
+    async function apiPost(url, data = {}) {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      const result = await resp.json();
+      if (result.ok && result.hot_reloaded === false) {
+        if (result.state) { STATE = result.state; renderAll(); }
+        return { ...result, ok: false, error: result.state?.rules_error || 'Clash 暂未载入规则' };
+      }
+      return result;
+    }
+
+    async function setAppPolicy(key, policy, appName) {
+      if (['app:/Applications/Antigravity.app', 'proc:antigravity.exe', 'proc:language_server.exe',
+           'proc:chatgpt.exe', 'proc:codex.exe'].includes(key) && policy === 'DIRECT') {
+        if (!confirm('Antigravity 是你当前正在使用的 AI 助手，如果改成走家里 Wi-Fi 会导致助手断网无法回复。确定仍要更改吗？')) {
+          return;
+        }
+      }
+      const res = await apiPost('/api/set_app_policy', { key, policy });
+      if (res.ok) {
+        STATE = res.state;
+        renderAll();
+        const label = policy === 'DIRECT' ? '🏠 走家里 Wi-Fi' : (policy === 'PROXY' ? '🚀 走加速器' : '🤖 智能默认');
+        showToast(`已将「${appName}」设为 ${label}，并载入 Clash 内核！`);
+      }
+    }
+
+    async function unlockManual(key, appName) {
+      const res = await apiPost('/api/unlock_manual', { key });
+      if (res.ok) {
+        STATE = res.state;
+        renderAll();
+        showToast(`已解除「${appName}」的手动锁定，交回自动智能托管`);
+      }
+    }
+
+    function renderTopAndTotals() {
+      if (!STATE) return;
+      const dot = document.getElementById('connDot');
+      const txt = document.getElementById('connText');
+      const ruleBadge = document.getElementById('ruleCountBadge');
+
+      const isWindows = STATE.platform === 'windows';
+      document.getElementById('presetCard_apple_direct').style.display = isWindows ? 'none' : '';
+      if (STATE.connected) {
+        dot.className = 'status-dot ok';
+        const tunTxt = STATE.tun_enabled ? '虚拟网卡开启' : '虚拟网卡关闭';
+        txt.textContent = `已自动连接 Clash Verge (${STATE.mihomo_version} · ${tunTxt})`;
+      } else {
+        dot.className = 'status-dot err';
+        txt.textContent = isWindows ? '未连接 Clash。请先在 Clash Verge 中开启外部控制（127.0.0.1:9097）。' :
+          '未连接 Clash。请打开 Clash Verge 并载入订阅。';
+      }
+      ruleBadge.textContent = STATE.active_rule_count > 0 ? `· 已加载 ${STATE.active_rule_count} 条管家规则` : '';
+      document.getElementById('btnReprobeNetwork').disabled = !STATE.autopilot_enabled;
+      const error = document.getElementById('rulesError');
+      error.textContent = STATE.rules_error || '';
+      error.hidden = !STATE.rules_error;
+      const health = STATE.node_health || {};
+      const statuses = {
+        healthy: (health.node || '') + ' · 可用 · ' + health.delay + ' ms',
+        unhealthy: (health.node || '') + ' · 连续失败 ' + health.failures + ' 次',
+        unavailable: '暂时无法取得节点检查结果',
+        inactive: '当前没有可检测的单一代理节点',
+        searching: '正在检查美国、日本和新加坡节点',
+        no_candidate: '首选地区暂未找到可用节点',
+        selection_changed: '节点选择已变更，下轮重新检查',
+        switch_failed: '切换失败，稍后重试'
+      };
+      document.getElementById('nodeHealthStatus').textContent =
+        STATE.presets.automatic_node_failover ? (statuses[health.status] || '等待检测') : '已关闭';
+
+      const qCard = document.getElementById('quotaCard');
+      if (STATE.subscription && STATE.subscription.total_bytes > 0) {
+        qCard.style.display = 'flex';
+        const q = STATE.subscription;
+        const pct = Math.min(100, (q.used_bytes / q.total_bytes) * 100);
+        document.getElementById('quotaTitle').textContent = `套餐总已用 ${fmtBytes(q.used_bytes)} · 剩 ${fmtBytes(q.remain_bytes)}`;
+        document.getElementById('quotaDetail').textContent = `机场套餐总额度 ${fmtBytes(q.total_bytes)}`;
+        document.getElementById('quotaBar').style.width = pct.toFixed(1) + '%';
+      } else {
+        qCard.style.display = 'none';
+      }
+
+      // 3 Overview Cards: Grand Total, Clash, Wi-Fi (each showing Today + Cumulative)
+      const t = STATE.totals;
+      document.getElementById('todayGrandBig').textContent = fmtBytes(t.today_grand_total);
+      document.getElementById('totalGrandBig').textContent = fmtBytes(t.grand_total);
+      if (t.today_grand_total > 0) {
+        const wPct = Math.round((t.today_wifi_total / t.today_grand_total) * 100);
+        document.getElementById('grandSplitText').textContent = `今日流量构成：${wPct}% 走免费家里 Wi-Fi · ${100 - wPct}% 走 Clash`;
+      } else {
+        document.getElementById('grandSplitText').textContent = `统计日期：${STATE.today_date || ''}`;
+      }
+
+      document.getElementById('todayClashBig').textContent = fmtBytes(t.today_clash_total);
+      document.getElementById('clashTotalBig').textContent = fmtBytes(t.clash_total);
+      document.getElementById('clashSpeedPill').textContent = `↓ ${fmtSpeed(t.clash_speed_dl)} · ↑ ${fmtSpeed(t.clash_speed_ul)}`;
+      document.getElementById('clashDlUlText').textContent = `今日下载 ${fmtBytes(t.today_clash_dl)} · 上传 ${fmtBytes(t.today_clash_ul)}`;
+
+      const billedEl = document.getElementById('clashBilledBadge');
+      if (t.today_clash_billed > t.today_clash_total * 1.05) {
+        billedEl.style.display = 'inline-block';
+        billedEl.textContent = `今日含倍率约扣 ${fmtBytes(t.today_clash_billed)}`;
+      } else {
+        billedEl.style.display = 'none';
+      }
+
+      document.getElementById('todayWifiBig').textContent = fmtBytes(t.today_wifi_total);
+      document.getElementById('wifiTotalBig').textContent = fmtBytes(t.wifi_total);
+      document.getElementById('wifiSpeedPill').textContent = `↓ ${fmtSpeed(t.wifi_speed_dl)} · ↑ ${fmtSpeed(t.wifi_speed_ul)}`;
+      document.getElementById('wifiDlUlText').textContent = `今日下载 ${fmtBytes(t.today_wifi_dl)} · 上传 ${fmtBytes(t.today_wifi_ul)}`;
+
+      // Daily History Table
+      const dBody = document.getElementById('daysTableBody');
+      const rDays = STATE.recent_days || [];
+      dBody.innerHTML = rDays.map(d => `
+        <tr>
+          <td><strong>${esc(d.date)}</strong> ${d.is_today ? '<span class="live-badge">今天</span>' : ''}</td>
+          <td><b>${fmtBytes(d.grand_total)}</b></td>
+          <td style="color:var(--clash);font-weight:600;">${fmtBytes(d.clash_total)}</td>
+          <td style="color:#059669;font-weight:600;">${fmtBytes(d.wifi_total)}</td>
+        </tr>
+      `).join('');
+
+      // Auto-Pilot Card & Logs
+      const apOn = !!STATE.autopilot_enabled;
+      document.getElementById('autopilotToggle').checked = apOn;
+      document.getElementById('autopilotCard').classList.toggle('on', apOn);
+      const apLbl = document.getElementById('autopilotStatusLabel');
+      apLbl.textContent = apOn ? '🟢 自动托管运行中' : '当前未开启';
+      apLbl.style.color = apOn ? '#059669' : '#475569';
+
+      const apLogs = STATE.autopilot_logs || [];
+      const apLogsList = document.getElementById('apLogsList');
+      if (apLogs.length === 0) {
+        apLogsList.innerHTML = `<div style="color:var(--muted);padding:4px 0;">开启后，系统一旦自动切换了软件或大流量网址，会在这里逐条记录。</div>`;
+      } else {
+        apLogsList.innerHTML = apLogs.map(lg => `
+          <div class="ap-log-row">
+            <div>
+              <strong>${esc(lg.title)}</strong>
+              <span style="color:#475569;margin-left:6px;">${esc(lg.reason)}</span>
+            </div>
+            <button class="host-mini-btn" data-undo-ap="${esc(lg.target_id)}">↩️ 撤销且不再自动管它</button>
+          </div>
+        `).join('');
+        apLogsList.querySelectorAll('[data-undo-ap]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const res = await apiPost('/api/undo_autopilot', { target_id: btn.dataset.undoAp });
+            if (res.ok) {
+              STATE = res.state;
+              renderAll();
+              showToast('已撤销该条自动规则，并加入免自动打扰名单');
+            }
+          });
+        });
+      }
+
+      // Warnings
+      const wBox = document.getElementById('warningsBox');
+      const warns = STATE.warnings || [];
+      wBox.innerHTML = warns.map((w, idx) => `
+        <div class="warn-item ${w.level === 'high' ? 'high' : ''}">
+          <div>
+            <div class="warn-item-title">💡 省流提醒：${esc(w.title)}</div>
+            <div class="warn-item-desc">${esc(w.desc)}</div>
+          </div>
+          <button class="warn-btn" data-widx="${idx}">${esc(w.action_label)}</button>
+        </div>
+      `).join('');
+      wBox.querySelectorAll('.warn-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const w = warns[Number(btn.dataset.widx)];
+          if (!w) return;
+          const res = await apiPost('/api/fix_warning', { action: w.action });
+          if (res.ok) {
+            STATE = res.state;
+            renderAll();
+            showToast('已一键优化并同步到 Clash Verge！');
+          }
+        });
+      });
+
+      // Presets
+      const presets = STATE.presets || {};
+      document.querySelectorAll('input[data-preset]').forEach(inp => {
+        const pid = inp.dataset.preset;
+        inp.checked = !!presets[pid];
+        const card = document.getElementById('presetCard_' + pid);
+        if (card) card.classList.toggle('active', !!presets[pid]);
+      });
+    }
+
+    function buildSegButtonsHtml(item) {
+      if (!item.can_route) {
+        return `<span style="font-size:11.5px;color:var(--muted);padding:4px 8px;">历史连接记录</span>`;
+      }
+      const uiPol = item.ui_policy || 'AUTO';
+      const cWifi = uiPol === 'DIRECT' ? 'active-wifi' : '';
+      const cAuto = uiPol === 'AUTO' ? 'active-auto' : '';
+      const cPrx  = uiPol === 'PROXY' ? 'active-proxy' : '';
+      const unlockHtml = (item.is_manual && STATE && STATE.autopilot_enabled)
+        ? `<button class="unlock-link" data-unlock="${esc(item.key)}" data-uname="${esc(item.name)}">交回自动托管</button>`
+        : '';
+      return `
+        <div class="seg-wrap">
+          <div class="seg-group" data-key="${esc(item.key)}" data-name="${esc(item.name)}">
+            <button class="seg-btn ${cWifi}" data-pol="DIRECT">🏠 家里Wi-Fi</button>
+            <button class="seg-btn ${cAuto}" data-pol="AUTO">🤖 智能默认</button>
+            <button class="seg-btn ${cPrx}" data-pol="PROXY">🚀 走加速器</button>
+          </div>
+          ${unlockHtml}
+        </div>
+      `;
+    }
+
+    function bindSegButtons(container) {
+      container.querySelectorAll('.seg-group').forEach(grp => {
+        const key = grp.dataset.key;
+        const name = grp.dataset.name;
+        grp.querySelectorAll('.seg-btn').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            setAppPolicy(key, btn.dataset.pol, name);
+          });
+        });
+      });
+      container.querySelectorAll('[data-unlock]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          unlockManual(btn.dataset.unlock, btn.dataset.uname);
+        });
+      });
+    }
+
+    function renderTrafficTab() {
+      if (!STATE) return;
+      const listEl = document.getElementById('trafficList');
+      const kw = document.getElementById('trafficSearch').value.trim().toLowerCase();
+      const useToday = (trafficScope === 'today');
+
+      let items = (STATE.traffic_items || []).map(x => ({
+        ...x,
+        view_c: useToday ? x.today_clash_total : x.clash_total,
+        view_w: useToday ? x.today_wifi_total : x.wifi_total,
+      })).filter(x => (x.view_c + x.view_w) > 0);
+
+      items.sort((a, b) => (b.view_c * 1.001 + b.view_w) - (a.view_c * 1.001 + a.view_w));
+
+      if (trafficFilter === 'clash') items = items.filter(x => x.view_c > 0);
+      else if (trafficFilter === 'wifi') items = items.filter(x => x.view_w > 0);
+      else if (trafficFilter === 'active') items = items.filter(x => x.active_conns > 0);
+
+      if (kw) {
+        items = items.filter(x =>
+          x.name.toLowerCase().includes(kw) ||
+          (x.subtitle || '').toLowerCase().includes(kw) ||
+          (x.origin || '').toLowerCase().includes(kw) ||
+          (x.top_hosts || []).some(h => h.host.toLowerCase().includes(kw) || (h.desc || '').toLowerCase().includes(kw))
+        );
+      }
+
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="empty-hint">暂无符合条件的流量记录。</div>`;
+        return;
+      }
+
+      const maxBytes = Math.max(1024, ...items.map(x => Math.max(x.view_c, x.view_w)));
+
+      listEl.innerHTML = items.map(item => {
+        const cPct = Math.min(100, (item.view_c / maxBytes) * 100);
+        const wPct = Math.min(100, (item.view_w / maxBytes) * 100);
+        const isOpen = expandedKeys.has(item.key);
+        const cSpd = item.clash_speed >= 128 ? ` (${fmtSpeed(item.clash_speed)})` : '';
+        const wSpd = item.wifi_speed >= 128 ? ` (${fmtSpeed(item.wifi_speed)})` : '';
+
+        let statusTag = '';
+        if (item.status_note) {
+          const cls = item.is_manual ? 'manual-tag' : 'preset-tag';
+          statusTag = `<span class="${cls}">${esc(item.status_note)}</span>`;
+        }
+        const activeBadge = item.active_conns > 0
+          ? `<span class="live-badge">${item.active_conns} 个连接活跃</span>`
+          : '';
+        const originBadge = item.origin
+          ? `<span class="origin-tag">🔗 ${esc(item.origin)}</span>`
+          : '';
+        const advClass = 'advice-' + (item.advice_type || 'auto');
+        const adviceHtml = item.advice_text
+          ? `<div><span class="advice-line ${advClass}">${esc(item.advice_text)}</span></div>`
+          : '';
+
+        const hostsHtml = (item.top_hosts || []).map(h => {
+          const canQuickDom = h.host && h.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(h.host);
+          return `
+            <div class="host-item">
+              <div>
+                <strong>${esc(h.host)}</strong>
+                ${h.desc ? `<span class="host-desc-badge">📖 ${esc(h.desc)}</span>` : ''}
+                <span style="color:var(--muted);margin-left:6px;">经由：${esc(h.node)}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                ${h.clash_bytes > 0 ? `<span style="color:var(--clash);font-weight:600;">🚀 Clash ${fmtBytes(h.clash_bytes)}</span>` : ''}
+                ${h.wifi_bytes > 0 ? `<span style="color:#059669;font-weight:600;">🏠 Wi-Fi ${fmtBytes(h.wifi_bytes)}</span>` : ''}
+                ${canQuickDom ? `<button class="host-mini-btn" data-qdom="${esc(h.host)}" data-qpol="DIRECT">此网址走Wi-Fi</button>` : ''}
+                ${canQuickDom ? `<button class="host-mini-btn" data-qdom="${esc(h.host)}" data-qpol="PROXY">此网址走加速</button>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="item-row">
+            <div class="row-main">
+              <div class="app-cell" data-toggle-drawer="${esc(item.key)}">
+                <div class="app-emoji">${esc(item.emoji)}</div>
+                <div style="min-width:0;">
+                  <div class="app-title-line">
+                    <span class="app-name">${esc(item.name)}</span>
+                    ${originBadge}
+                    ${activeBadge}
+                    ${statusTag}
+                  </div>
+                  <div class="app-sub">${esc(item.subtitle)} · <span style="color:#635bff;font-weight:600;">${isOpen ? '收起网址用途明细 ▲' : '点此看具体网址用途 ▼'}</span></div>
+                  ${adviceHtml}
+                </div>
+              </div>
+
+              <div class="dual-bars">
+                <div class="bar-line">
+                  <span class="bar-tag c">🚀 Clash</span>
+                  <div class="bar-track"><div class="bar-fill-c" style="width:${cPct.toFixed(1)}%"></div></div>
+                  <span class="bar-val">${fmtBytes(item.view_c)}${esc(cSpd)}</span>
+                </div>
+                <div class="bar-line">
+                  <span class="bar-tag w">🏠 Wi-Fi</span>
+                  <div class="bar-track"><div class="bar-fill-w" style="width:${wPct.toFixed(1)}%"></div></div>
+                  <span class="bar-val">${fmtBytes(item.view_w)}${esc(wSpd)}</span>
+                </div>
+              </div>
+
+              ${buildSegButtonsHtml(item)}
+            </div>
+
+            <div class="host-drawer ${isOpen ? 'open' : ''}">
+              <div style="color:var(--muted);margin-bottom:6px;font-weight:600;">主要访问地址与中文用途说明（按累计流量排序）：</div>
+              ${hostsHtml || '<div style="color:var(--muted);">暂无详细域名记录</div>'}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      bindSegButtons(listEl);
+
+      listEl.querySelectorAll('[data-toggle-drawer]').forEach(el => {
+        el.addEventListener('click', () => {
+          const k = el.dataset.toggleDrawer;
+          if (expandedKeys.has(k)) expandedKeys.delete(k);
+          else expandedKeys.add(k);
+          renderTrafficTab();
+        });
+      });
+
+      listEl.querySelectorAll('[data-qdom]').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const domain = btn.dataset.qdom;
+          const policy = btn.dataset.qpol;
+          const res = await apiPost('/api/add_domain', { domain, policy });
+          if (res.ok) {
+            STATE = res.state;
+            renderAll();
+            showToast(`已将网址 ${domain} 设为${policy === 'DIRECT' ? '走家里 Wi-Fi' : '走加速器'}！`);
+          }
+        });
+      });
+    }
+
+    function renderAppsTab() {
+      if (!STATE) return;
+      const listEl = document.getElementById('appsList');
+      const kw = document.getElementById('appSearch').value.trim().toLowerCase();
+      let apps = STATE.apps || [];
+
+      if (appCatFilter === 'custom') apps = apps.filter(a => a.is_manual);
+      else if (appCatFilter !== 'all') apps = apps.filter(a => a.category === appCatFilter);
+
+      if (kw) {
+        apps = apps.filter(a =>
+          a.name.toLowerCase().includes(kw) ||
+          (a.bundle_name || '').toLowerCase().includes(kw) ||
+          (a.subtitle || '').toLowerCase().includes(kw)
+        );
+      }
+
+      if (apps.length === 0) {
+        listEl.innerHTML = `<div class="empty-hint">没有找到匹配的应用程序。</div>`;
+        return;
+      }
+
+      listEl.innerHTML = apps.map(app => {
+        let statusTag = '';
+        if (app.status_note) {
+          const cls = app.is_manual ? 'manual-tag' : 'preset-tag';
+          statusTag = `<span class="${cls}">${esc(app.status_note)}</span>`;
+        }
+        const advClass = 'advice-' + (app.advice_type || 'auto');
+        const adviceHtml = app.advice_text
+          ? `<div><span class="advice-line ${advClass}">${esc(app.advice_text)}</span></div>`
+          : '';
+        const usageText = (app.clash_total > 0 || app.wifi_total > 0)
+          ? `🚀 Clash: <b>${fmtBytes(app.clash_total)}</b> &nbsp;|&nbsp; 🏠 Wi-Fi: <b>${fmtBytes(app.wifi_total)}</b>`
+          : `<span style="color:var(--muted);">暂未产生流量</span>`;
+
+        return `
+          <div class="item-row">
+            <div class="row-main">
+              <div class="app-cell" style="cursor:default;">
+                <div class="app-emoji">${esc(app.emoji)}</div>
+                <div style="min-width:0;">
+                  <div class="app-title-line">
+                    <span class="app-name">${esc(app.name)}</span>
+                    ${statusTag}
+                  </div>
+                  <div class="app-sub">${esc(app.subtitle)}</div>
+                  ${adviceHtml}
+                </div>
+              </div>
+              <div style="font-size:12.5px;">${usageText}</div>
+              ${buildSegButtonsHtml({ ...app, can_route: true })}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      bindSegButtons(listEl);
+    }
+
+    function renderDomainsAndGroupsTab() {
+      if (!STATE) return;
+      const dList = document.getElementById('domainsList');
+      const doms = STATE.custom_domains || [];
+      if (doms.length === 0) {
+        dList.innerHTML = `<div style="font-size:12.5px;color:var(--muted);padding:10px 2px;">暂未添加单独指定的网址。</div>`;
+      } else {
+        dList.innerHTML = doms.map(d => `
+          <div class="item-row" style="padding:10px 14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <div>
+                <strong>🌐 ${esc(d.domain)}</strong>
+                <span style="margin-left:10px;font-size:12px;font-weight:600;color:${d.policy === 'DIRECT' ? '#059669' : '#635bff'};">
+                  ${d.policy === 'DIRECT' ? '🏠 强制走家里 Wi-Fi' : '🚀 强制走 Clash 加速器'}
+                </span>
+              </div>
+              <button class="btn-ghost danger" data-rmdom="${esc(d.domain)}" style="padding:4px 10px;font-size:12px;">删除</button>
+            </div>
+          </div>
+        `).join('');
+        dList.querySelectorAll('[data-rmdom]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const res = await apiPost('/api/remove_domain', { domain: btn.dataset.rmdom });
+            if (res.ok) {
+              STATE = res.state;
+              renderAll();
+              showToast('已删除该网址规则并同步到 Clash Verge');
+            }
+          });
+        });
+      }
+
+      const gGrid = document.getElementById('groupsGrid');
+      const groups = STATE.proxy_groups || [];
+      gGrid.innerHTML = groups.map((g, gi) => `
+        <div class="group-card">
+          <label>${esc(g.name)}</label>
+          <select data-gidx="${gi}">
+            ${(g.all || []).map(n => `<option value="${esc(n)}" ${n === g.now ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+          </select>
+        </div>
+      `).join('');
+      gGrid.querySelectorAll('select[data-gidx]').forEach(sel => {
+        sel.addEventListener('change', async () => {
+          const g = groups[Number(sel.dataset.gidx)];
+          if (!g) return;
+          const res = await apiPost('/api/switch_group', { group: g.name, node: sel.value });
+          if (res.ok) {
+            STATE = res.state;
+            renderAll();
+            showToast(`已将「${g.name}」切换至 ${sel.value}`);
+          }
+        });
+      });
+    }
+
+    let visibleAlerts = '';
+    function renderTrafficAlerts() {
+      const section = document.getElementById('trafficAlerts');
+      const alerts = (STATE.traffic_alerts || []).slice(0, 5);
+      section.hidden = alerts.length === 0;
+      const signature = JSON.stringify(alerts);
+      if (signature === visibleAlerts) return;
+      visibleAlerts = signature;
+      const list = document.getElementById('trafficAlertsList');
+      list.innerHTML = alerts.map((alert, index) => `
+        <div class="item-row" style="padding:10px 12px;">
+          <strong>${esc(alert.name)}</strong> · ${fmtBytes(alert.download + alert.upload)} 节点流量
+          <div style="font-size:12.5px;color:var(--muted);overflow-wrap:anywhere;">
+            ${esc(alert.origin)} · 触发时域名 ${esc(alert.host)} · ${esc(alert.node)} ·
+            下载 ${fmtBytes(alert.download)} · 上传 ${fmtBytes(alert.upload)} ·
+            ${esc(new Date(alert.time * 1000).toLocaleTimeString('zh-CN'))}
+          </div>
+          <button type="button" class="pill" data-alert-index="${index}">查看流量账单</button>
+        </div>`).join('');
+      list.querySelectorAll('[data-alert-index]').forEach(button => {
+        button.addEventListener('click', () => {
+          const alert = alerts[Number(button.dataset.alertIndex)];
+          document.querySelector('.tab-btn[data-tab="traffic"]').click();
+          document.querySelector('#trafficFilterPills [data-tfilter="all"]').click();
+          document.getElementById('trafficSearch').value = alert.name;
+          expandedKeys.add(alert.key);
+          renderTrafficTab();
+          document.getElementById('tab_traffic').scrollIntoView({block: 'start'});
+        });
+      });
+    }
+
+    function renderAll() {
+      renderTopAndTotals();
+      renderTrafficAlerts();
+      if (currentTab === 'traffic') renderTrafficTab();
+      else if (currentTab === 'apps') renderAppsTab();
+      else if (currentTab === 'domains') renderDomainsAndGroupsTab();
+    }
+
+    // Event bindings
+    document.getElementById('btnToggleDays').addEventListener('click', () => {
+      document.getElementById('daysDrawer').classList.toggle('open');
+    });
+
+    document.getElementById('btnReprobeNetwork').addEventListener('click', async () => {
+      const result = await apiPost('/api/reprobe_network');
+      showToast(result.ok ? '已安排重新检测当前网络' : result.error);
+    });
+
+    document.getElementById('btnToggleApLogs').addEventListener('click', () => {
+      document.getElementById('apLogsDrawer').classList.toggle('open');
+    });
+
+    document.getElementById('autopilotToggle').addEventListener('change', async (e) => {
+      const enabled = e.target.checked;
+      const res = await apiPost('/api/set_autopilot', { enabled });
+      if (res.ok) {
+        STATE = res.state;
+        if (enabled) document.getElementById('apLogsDrawer').classList.add('open');
+        renderAll();
+        showToast(enabled ? '🤖 已开启全自动智能托管！后台正在实测 Wi-Fi 直连速度并自动优化' : '已关闭全自动智能托管');
+      }
+    });
+
+    document.querySelectorAll('input[data-preset]').forEach(inp => {
+      inp.addEventListener('change', async () => {
+        const res = await apiPost('/api/set_preset', { preset_id: inp.dataset.preset, enabled: inp.checked });
+        if (res.ok) {
+          STATE = res.state;
+          renderAll();
+          if (inp.dataset.preset === 'automatic_node_failover') {
+            showToast(inp.checked ? '已开启节点故障自动切换' : '已关闭节点故障自动切换');
+          } else if (inp.dataset.preset === 'large_traffic_alerts') {
+            showToast(inp.checked ? '已开启 Clash 大流量提醒' : '已关闭 Clash 大流量提醒');
+          } else {
+            showToast(inp.checked ? '✅ 已开启省流规则并载入 Clash 内核！' : '已关闭该省流开关');
+          }
+        }
+      });
+    });
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        currentTab = btn.dataset.tab;
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+        document.getElementById('tab_traffic').style.display = currentTab === 'traffic' ? 'block' : 'none';
+        document.getElementById('tab_apps').style.display = currentTab === 'apps' ? 'block' : 'none';
+        document.getElementById('tab_domains').style.display = currentTab === 'domains' ? 'block' : 'none';
+        renderAll();
+      });
+    });
+
+    document.querySelectorAll('#scopePills .pill').forEach(p => {
+      p.addEventListener('click', () => {
+        trafficScope = p.dataset.scope;
+        document.querySelectorAll('#scopePills .pill').forEach(b => b.classList.toggle('active', b === p));
+        renderTrafficTab();
+      });
+    });
+
+    document.querySelectorAll('#trafficFilterPills .pill').forEach(p => {
+      p.addEventListener('click', () => {
+        trafficFilter = p.dataset.tfilter;
+        document.querySelectorAll('#trafficFilterPills .pill').forEach(b => b.classList.toggle('active', b === p));
+        renderTrafficTab();
+      });
+    });
+
+    document.querySelectorAll('#appCatPills .pill').forEach(p => {
+      p.addEventListener('click', () => {
+        appCatFilter = p.dataset.acat;
+        document.querySelectorAll('#appCatPills .pill').forEach(b => b.classList.toggle('active', b === p));
+        renderAppsTab();
+      });
+    });
+
+    document.getElementById('trafficSearch').addEventListener('input', renderTrafficTab);
+    document.getElementById('appSearch').addEventListener('input', renderAppsTab);
+
+    document.getElementById('btnAddDomain').addEventListener('click', async () => {
+      const inp = document.getElementById('domInput');
+      const pol = document.getElementById('domPolicy').value;
+      const res = await apiPost('/api/add_domain', { domain: inp.value, policy: pol });
+      if (res.ok) {
+        inp.value = '';
+        STATE = res.state;
+        renderAll();
+        showToast('已添加网址分流规则并载入 Clash 内核！');
+      } else {
+        showToast(res.error || '添加失败');
+      }
+    });
+
+    document.getElementById('btnRescan').addEventListener('click', async () => {
+      const res = await apiPost('/api/rescan_apps');
+      if (res.ok) { STATE = res.state; renderAll(); showToast('已重新扫描电脑上的全部软件'); }
+    });
+
+    document.getElementById('btnResetStats').addEventListener('click', async () => {
+      if (!confirm('确定把今日与历史累计流量数字清零，从现在开始重新统计吗？（不会影响分流设置）')) return;
+      const res = await apiPost('/api/reset_stats');
+      if (res.ok) { STATE = res.state; renderAll(); showToast('流量统计已清零，开始重新记录'); }
+    });
+
+    document.getElementById('btnRestore').addEventListener('click', async () => {
+      if (!confirm('确定清空你在本工具中设置的所有分流规则（含自动托管），恢复 Clash Verge 默认状态吗？')) return;
+      const res = await apiPost('/api/restore_defaults');
+      if (res.ok) { STATE = res.state; renderAll(); showToast('已移除管家的分流规则'); }
+      else { showToast(res.error || '当前无法恢复原有分流'); }
+    });
+
+    let isPointerDown = false;
+    document.addEventListener('pointerdown', () => { isPointerDown = true; });
+    document.addEventListener('pointerup', () => { isPointerDown = false; });
+    document.addEventListener('pointercancel', () => { isPointerDown = false; });
+
+    async function pollLoop() {
+      if (isPointerDown) return;
+      try {
+        const activeTag = document.activeElement ? document.activeElement.tagName : '';
+        const resp = await fetch('/api/state', { cache: 'no-store' });
+        if (resp.ok) {
+          STATE = await resp.json();
+          if (activeTag !== 'SELECT' && activeTag !== 'INPUT') {
+            renderAll();
+          } else {
+            renderTopAndTotals();
+            renderTrafficAlerts();
+          }
+        }
+      } catch (e) {
+        document.getElementById('connDot').className = 'status-dot err';
+        document.getElementById('connText').textContent = '管家未响应，请重新运行启动文件。';
+      }
+    }
+
+    pollLoop();
+    setInterval(pollLoop, 1500);
+  </script>
+</body>
+</html>
