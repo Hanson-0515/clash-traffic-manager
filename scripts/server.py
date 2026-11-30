@@ -38,9 +38,11 @@ NODE_CHECK_URLS = (
     "https://cp.cloudflare.com/generate_204",
 )
 PREFERRED_NODE_REGIONS = (
+    ("香港", re.compile(r"🇭🇰|香港|(?<![a-z])(?:hk|hkg|hong\s*kong)(?![a-z])", re.I)),
+    ("新加坡", re.compile(r"🇸🇬|新加坡|狮城|獅城|(?<![a-z])(?:sg|sgp|singapore)(?![a-z])", re.I)),
+    ("台湾", re.compile(r"🇹🇼|台湾|台灣|台北|(?<![a-z])(?:tw|twn|taiwan|taipei)(?![a-z])", re.I)),
     ("美国", re.compile(r"🇺🇸|美国|美國|美西|美东|美東|(?<![a-z])(?:us|usa|united states)(?![a-z])", re.I)),
     ("日本", re.compile(r"🇯🇵|日本|东京|東京|大阪|(?<![a-z])(?:jp|jpn|japan|tokyo|osaka)(?![a-z])", re.I)),
-    ("新加坡", re.compile(r"🇸🇬|新加坡|狮城|獅城|(?<![a-z])(?:sg|sgp|singapore)(?![a-z])", re.I)),
 )
 VERSION = "1.1.0"
 TRAFFIC_ALERT_BYTES = 500 * 1024 * 1024
@@ -81,8 +83,8 @@ KNOWN_APPS = {
     "QQMusic.app": ("QQ音乐", "🎶", "domestic", "国内在线听歌与音频缓存"),
     "KugouMusic.app": ("酷狗音乐", "🎼", "domestic", "国内在线听歌"),
     "VideoFusion-macOS.app": ("剪映专业版", "🎬", "domestic", "视频剪辑素材云同步与云渲染"),
-    "Doubao.app": ("豆包", "🤖", "domestic", "字节跳动国内 AI 助手"),
-    "豆包浏览器.app": ("豆包浏览器", "🌐", "domestic", "字节国内 AI 浏览器"),
+    "Doubao.app": ("豆包 / 豆包内置浏览器", "🤖", "browser", "推荐保持「智能默认」：豆包对话与国内网页走 Wi-Fi，点开国外网页走加速器"),
+    "豆包浏览器.app": ("豆包浏览器", "🌐", "browser", "推荐保持「智能默认」：看国内走 Wi-Fi，看国外网页走加速器"),
     "Qianwen.app": ("通义千问", "🤖", "domestic", "阿里国内 AI 助手"),
     "元宝.app": ("腾讯元宝", "🤖", "domestic", "腾讯国内 AI 助手"),
     "同花顺.app": ("同花顺", "📈", "domestic", "国内股票行情交易，走代理反而变慢"),
@@ -479,7 +481,6 @@ DOMESTIC_HOG_APPS = [
     "/Applications/QQMusic.app",
     "/Applications/KugouMusic.app",
     "/Applications/VideoFusion-macOS.app",
-    "/Applications/Doubao.app",
     "/Applications/Qianwen.app",
     "/Applications/元宝.app",
     "/Applications/同花顺.app",
@@ -601,8 +602,31 @@ AUTOPILOT_PROTECTED_KEYS = {
     "proc:licenseDaemon",
     "app:/Applications/Google Chrome.app",
     "app:/Applications/Safari.app",
+    "app:/Applications/Doubao.app",
+    "app:/Applications/豆包浏览器.app",
+    "app:/Applications/Xcode.app",
     "app:/System/Applications/Notes.app",
+    "proc:antigravity",
+    "proc:agy",
+    "proc:codex",
+    "proc:git",
+    "proc:git-remote-http",
+    "proc:git-remote-https",
 }
+
+NEVER_DIRECT_FOREIGN_DOMAINS = (
+    "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "gvt1.com",
+    "youtube.com", "ytimg.com", "googlevideo.com", "1e100.net",
+    "github.com", "githubusercontent.com", "githubassets.com",
+    "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
+    "anthropic.com", "claude.ai", "claude.com",
+    "huggingface.co", "hf.co", "ollama.com", "ollama.ai",
+    "npmjs.org", "npmjs.com", "pypi.org", "pythonhosted.org", "astral.sh",
+    "cloudflare.com", "cloudflarestorage.com", "amazonaws.com",
+    "x.com", "twitter.com", "twimg.com", "telegram.org", "t.me",
+    "spotify.com", "scdn.co", "discord.com", "discordapp.com",
+    "wikipedia.org", "reddit.com", "medium.com", "stackoverflow.com",
+)
 
 SHARED_CLI_KEYS = {
     "proc:curl", "proc:wget", "proc:uv", "proc:pip", "proc:pip3",
@@ -624,6 +648,7 @@ WINDOWS_APPS = {
     "chrome.exe": ("Google Chrome", "🌐", "browser", "浏览器"),
     "msedge.exe": ("Microsoft Edge", "🌐", "browser", "浏览器"),
     "firefox.exe": ("Firefox", "🌐", "browser", "浏览器"),
+    "doubao.exe": ("豆包", "🤖", "browser", "推荐保持智能默认：国内网页走直连，国外网页走加速器"),
     "steam.exe": ("Steam", "🎮", "game", "游戏客户端"),
     "steamwebhelper.exe": ("Steam WebHelper", "🎮", "game", "Steam 网页后台"),
     "wechat.exe": ("微信", "💬", "domestic", "聊天和文件传输"),
@@ -641,7 +666,8 @@ WINDOWS_APPS = {
 WINDOWS_DOWNLOADERS = {"curl.exe", "wget.exe", "python.exe", "pythonw.exe", "uv.exe", "pip.exe"}
 WINDOWS_PROTECTED = {
     "antigravity.exe", "language_server.exe", "chatgpt.exe", "codex.exe", "chrome.exe",
-    "msedge.exe", "firefox.exe", "ilok license manager.exe", "steinberg activation manager.exe",
+    "msedge.exe", "firefox.exe", "doubao.exe", "git.exe", "git-remote-https.exe",
+    "ilok license manager.exe", "steinberg activation manager.exe",
 }
 
 
@@ -711,6 +737,8 @@ class WifiDirectProber:
 
     def probe_domain(self, domain: str) -> dict:
         domain = domain.strip().lower()
+        if any(domain == fd or domain.endswith("." + fd) for fd in NEVER_DIRECT_FOREIGN_DOMAINS):
+            return {"ok": False, "ms": 999, "reason": "海外核心网站/CDN，保持走加速器防网页与下载卡顿", "ts": time.time()}
         with self.lock:
             cached = self.cache.get(domain)
             if cached and (time.time() - cached["ts"] < 1800):
@@ -1158,6 +1186,18 @@ class SmartControllerEngine:
                 for pk, pv in default["presets"].items():
                     if pk not in loaded["presets"]:
                         loaded["presets"][pk] = pv
+                # 自动清洗旧版本中被误判为 DIRECT 的海外核心域名与内置浏览器，防止网页/海外下载卡顿
+                auto_doms = loaded.get("auto_domains", {})
+                if isinstance(auto_doms, dict):
+                    for dom in list(auto_doms.keys()):
+                        if isinstance(auto_doms[dom], dict) and auto_doms[dom].get("policy") == "DIRECT":
+                            if any(dom == fd or dom.endswith("." + fd) for fd in NEVER_DIRECT_FOREIGN_DOMAINS):
+                                auto_doms.pop(dom, None)
+                auto_pols = loaded.get("auto_policies", {})
+                if isinstance(auto_pols, dict):
+                    for k in list(auto_pols.keys()):
+                        if k in AUTOPILOT_PROTECTED_KEYS:
+                            auto_pols.pop(k, None)
                 return loaded
             except Exception:
                 pass
