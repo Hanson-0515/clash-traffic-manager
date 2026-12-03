@@ -9,6 +9,7 @@ import http.client
 import http.server
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -25,6 +26,7 @@ import urllib.parse
 import webbrowser
 from pathlib import Path
 
+import bandwidth_limiter
 import windows_support
 
 HOST = "127.0.0.1"
@@ -44,7 +46,7 @@ PREFERRED_NODE_REGIONS = (
     ("美国", re.compile(r"🇺🇸|美国|美國|美西|美东|美東|(?<![a-z])(?:us|usa|united states)(?![a-z])", re.I)),
     ("日本", re.compile(r"🇯🇵|日本|东京|東京|大阪|(?<![a-z])(?:jp|jpn|japan|tokyo|osaka)(?![a-z])", re.I)),
 )
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 TRAFFIC_ALERT_BYTES = 500 * 1024 * 1024
 TRAFFIC_ALERT_IDLE_SECONDS = 600
 IP_BOUND_IF = 25  # macOS Darwin <netinet/in.h>: bind socket directly to physical interface (bypasses TUN)
@@ -1153,6 +1155,25 @@ class SmartControllerEngine:
         self._probed_network = None
         self._save_counter = 0
 
+        self.throttle_proxy = bandwidth_limiter.LocalThrottleProxy(
+            get_physical_iface=self._get_physical_iface_for_throttle
+        )
+        self._wifi_link_info = {}
+        self._wifi_link_checked_at = 0.0
+        self._gateway_rtt_ms = None
+        self._gateway_lost = False
+        self._media_active = False
+        self._media_labels = []
+        self._media_last_seen_ts = 0.0
+        self._throttle_pct = 100
+        self._throttle_limit_mbs = 0.0
+        self._throttle_reason = "未开启限速"
+        if self.settings.get("throttle", {}).get("enabled"):
+            try:
+                self.throttle_proxy.start()
+            except OSError:
+                pass
+
         self.scan_installed_apps()
         self._refresh_existing_stats_labels()
 
@@ -1176,6 +1197,14 @@ class SmartControllerEngine:
             "custom_domains": [],
             "last_injected_rules": [],
             "routing_enabled": False,
+            "throttle": {
+                "enabled": False,
+                "mode": "auto",
+                "isp_max_mbs": 0.0,
+                "manual_limit_mbs": 10.0,
+                "auto_include_downloaders": True,
+                "apps": {},
+            },
         }
         if SETTINGS_FILE.exists():
             try:
@@ -1186,6 +1215,14 @@ class SmartControllerEngine:
                 for pk, pv in default["presets"].items():
                     if pk not in loaded["presets"]:
                         loaded["presets"][pk] = pv
+                if not isinstance(loaded.get("throttle"), dict):
+                    loaded["throttle"] = dict(default["throttle"])
+                else:
+                    for tk, tv in default["throttle"].items():
+                        if tk not in loaded["throttle"]:
+                            loaded["throttle"][tk] = tv
+                    if not isinstance(loaded["throttle"].get("apps"), dict):
+                        loaded["throttle"]["apps"] = {}
                 # 自动清洗旧版本中被误判为 DIRECT 的海外核心域名与内置浏览器，防止网页/海外下载卡顿
                 auto_doms = loaded.get("auto_domains", {})
                 if isinstance(auto_doms, dict):
@@ -1311,21 +1348,129 @@ class SmartControllerEngine:
         return 0 if failures == len(NODE_CHECK_URLS) else None
 
     def try_preferred_nodes(self, proxies, group, current):
+        raw_all = proxies.get(group, {}).get("all", [])
         members = [
-            name for name in proxies[group].get("all", [])
+            name for name in raw_all
             if name != current and self.is_proxy_node(proxies.get(name, {}))
         ]
+        # Also support groups whose entries are regional sub-selectors (e.g. "AI", "Google", "兜底分流")
+        subgroup_map = {}
+        if not members:
+            for name in raw_all:
+                if name == current:
+                    continue
+                item = proxies.get(name, {})
+                if item.get("type") in ("Selector", "URLTest", "Fallback", "LoadBalance"):
+                    _, leaf = self.monitored_node(proxies, name)
+                    if leaf and leaf != current:
+                        subgroup_map[name] = leaf
+            members = list(subgroup_map.keys())
+
+        best_overall = ("", 0, "")
         for region, pattern in PREFERRED_NODE_REGIONS:
             candidates = [name for name in members if pattern.search(unicodedata.normalize("NFKC", name))]
             if not candidates:
                 continue
-            with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as executor:
-                delays = list(executor.map(self.probe_node, candidates))
-            ready = [(name, delay) for name, delay in zip(candidates, delays) if delay]
+            probe_targets = [subgroup_map.get(c, c) for c in candidates]
+            with ThreadPoolExecutor(max_workers=min(4, len(probe_targets))) as executor:
+                delays = list(executor.map(self.probe_node, probe_targets))
+            ready = [(cand, delay) for cand, delay in zip(candidates, delays) if delay]
             if ready:
                 name, delay = min(ready, key=lambda item: (parse_node_multiplier(item[0]), item[1]))
-                return name, delay, region
-        return "", 0, ""
+                if delay < 320:
+                    return name, delay, region
+                if not best_overall[0] or delay < best_overall[1]:
+                    best_overall = (name, delay, region)
+        return best_overall
+
+    def _check_single_group_health(self, proxies, mode, group, update_primary_health=False):
+        selected, active = self.monitored_node(proxies, group)
+        if not active:
+            if update_primary_health:
+                with self.lock:
+                    self.node_health = {"status": "inactive", "group": group, "selected": selected}
+            return
+
+        delay = self.probe_node(active)
+        is_dead = (delay == 0)
+        is_slow = (isinstance(delay, int) and delay >= 450)
+        now = time.monotonic()
+
+        with self.lock:
+            if not self.settings["presets"].get("automatic_node_failover"):
+                return
+            slow_map = getattr(self, "_group_fail_counts", None)
+            if slow_map is None:
+                slow_map = {}
+                self._group_fail_counts = slow_map
+            next_map = getattr(self, "_group_next_search", None)
+            if next_map is None:
+                next_map = {}
+                self._group_next_search = next_map
+
+            prev_sel, prev_cnt = slow_map.get(group, ("", 0))
+            if prev_sel != selected:
+                prev_cnt = 0
+            cnt = (prev_cnt + 1) if (is_dead or is_slow) else 0
+            slow_map[group] = (selected, cnt)
+
+            if update_primary_health:
+                self.node_failure_key = (group, selected)
+                self.node_failures = cnt
+                self.node_health = {
+                    "status": "healthy" if (delay and not is_slow) else ("unavailable" if delay is None else "unhealthy"),
+                    "group": group, "node": active, "selected": selected,
+                    "delay": delay, "failures": cnt, "checked_at": time.time(),
+                    "last_switch": self.node_health.get("last_switch"),
+                }
+
+            need_cnt = NODE_FAILURE_LIMIT if is_dead else 2
+            if cnt < need_cnt or now < next_map.get(group, 0):
+                return
+            next_map[group] = now + NODE_RETRY_SEARCH_SECONDS
+            if update_primary_health:
+                self.node_health["status"] = "searching"
+
+        candidate, new_delay, region = self.try_preferred_nodes(proxies, group, active)
+        if not candidate:
+            if update_primary_health:
+                with self.lock:
+                    self.node_health["status"] = "no_candidate"
+            return
+        # When switching due to slowness (not dead), require a meaningful speedup to avoid flapping
+        if not is_dead and not (new_delay < 380 and new_delay <= delay - 120):
+            return
+
+        with self.lock:
+            if not self.settings["presets"].get("automatic_node_failover") or self.clash_mode != mode:
+                return
+            status, latest_data = self.mihomo.request("GET", "/proxies", timeout=3)
+            if status != 200 or not isinstance(latest_data, dict):
+                return
+            latest = latest_data.get("proxies") or {}
+            if (self.monitored_node(latest, group) != (selected, active)
+                    or candidate not in latest.get(group, {}).get("all", [])):
+                return
+            switched = self.execute_quick_fix({"type": "switch_group_node", "group": group, "node": candidate})
+            if not switched:
+                return
+            self._group_fail_counts[group] = (candidate, 0)
+            self._group_next_search[group] = 0
+            reason_txt = (
+                f"原节点 {active} 超时不可用，已自动切换至 {candidate}（{new_delay}ms）"
+                if is_dead else
+                f"原节点 {active} 较慢（{delay}ms），已自动切换至更快的 {candidate}（{new_delay}ms）"
+            )
+            self._log_autopilot(f"node:{group}", f"节点分组 {group}", "PROXY", reason_txt)
+            self._save_settings()
+            if update_primary_health:
+                self.node_failure_key = (group, candidate)
+                self.node_failures = 0
+                self.node_next_search = 0
+                self.node_health.update(
+                    status="healthy", node=candidate, selected=candidate, delay=new_delay, failures=0,
+                    checked_at=time.time(), last_switch={"from": active, "to": candidate, "region": region},
+                )
 
     def run_node_health_check(self):
         with self.lock:
@@ -1336,7 +1481,7 @@ class SmartControllerEngine:
                 self.node_health = {"status": "unavailable"}
                 return
             mode = self.clash_mode
-            group = "GLOBAL" if mode == "global" else self.main_proxy_group
+            primary_group = "GLOBAL" if mode == "global" else self.main_proxy_group
             if mode not in ("global", "rule"):
                 self.node_failure_key = None
                 self.node_health = {"status": "inactive"}
@@ -1346,72 +1491,18 @@ class SmartControllerEngine:
         if status != 200 or not isinstance(data, dict):
             with self.lock:
                 self.node_failure_key = None
-                self.node_health = {"status": "unavailable", "group": group}
+                self.node_health = {"status": "unavailable", "group": primary_group}
             return
         proxies = data.get("proxies") or {}
-        selected, active = self.monitored_node(proxies, group)
-        if not active:
-            with self.lock:
-                self.node_failure_key = None
-                self.node_health = {"status": "inactive", "group": group, "selected": selected}
-            return
 
-        delay = self.probe_node(active)
-        with self.lock:
-            if not self.settings["presets"].get("automatic_node_failover"):
-                return
-            key = (group, selected)
-            if key != self.node_failure_key:
-                self.node_failure_key = key
-                self.node_failures = 0
-                self.node_next_search = 0
-            self.node_failures = self.node_failures + 1 if delay == 0 else 0
-            self.node_health = {
-                "status": "healthy" if delay else ("unavailable" if delay is None else "unhealthy"),
-                "group": group, "node": active, "selected": selected,
-                "delay": delay, "failures": self.node_failures, "checked_at": time.time(),
-                "last_switch": self.node_health.get("last_switch"),
-            }
-            if self.node_failures < NODE_FAILURE_LIMIT or time.monotonic() < self.node_next_search:
-                return
-            self.node_next_search = time.monotonic() + NODE_RETRY_SEARCH_SECONDS
-            self.node_health["status"] = "searching"
+        groups_to_check = [primary_group]
+        if mode == "rule":
+            for extra in ("AI", "Google", "兜底分流", "国际媒体", "YouTube"):
+                if extra not in groups_to_check and proxies.get(extra, {}).get("type") == "Selector":
+                    groups_to_check.append(extra)
 
-        candidate, new_delay, region = self.try_preferred_nodes(proxies, group, active)
-        if not candidate:
-            with self.lock:
-                if self.node_failure_key == (group, selected):
-                    self.node_health["status"] = "no_candidate"
-            return
-        # Re-read the selection. Clash's native fallback or the user may have changed it meanwhile.
-        with self.lock:
-            if (not self.settings["presets"].get("automatic_node_failover")
-                    or self.clash_mode != mode or self.node_failure_key != (group, selected)):
-                return
-            if mode == "rule" and self.main_proxy_group != group:
-                return
-            status, config = self.mihomo.request("GET", "/configs", timeout=2)
-            if status != 200 or config.get("mode") != mode:
-                return
-            status, latest_data = self.mihomo.request("GET", "/proxies", timeout=3)
-            if status != 200:
-                return
-            latest = latest_data.get("proxies") or {}
-            if (self.monitored_node(latest, group) != (selected, active)
-                    or candidate not in latest[group].get("all", [])):
-                self.node_health["status"] = "selection_changed"
-                return
-            switched = self.execute_quick_fix({"type": "switch_group_node", "group": group, "node": candidate})
-            if not switched:
-                self.node_health["status"] = "switch_failed"
-                return
-            self.node_failure_key = (group, candidate)
-            self.node_failures = 0
-            self.node_next_search = 0
-            self.node_health.update(
-                status="healthy", node=candidate, selected=candidate, delay=new_delay, failures=0,
-                checked_at=time.time(), last_switch={"from": active, "to": candidate, "region": region},
-            )
+        for idx, grp in enumerate(groups_to_check):
+            self._check_single_group_health(proxies, mode, grp, update_primary_health=(idx == 0))
 
     def run_autopilot_cycle(self):
         if not self._autopilot_lock.acquire(blocking=False):
@@ -1444,31 +1535,43 @@ class SmartControllerEngine:
 
         changed = False
 
+        browser_protected_suffixes = (
+            "google.com", "googleapis.com", "googlevideo.com", "gstatic.com", "googleusercontent.com",
+            "youtube.com", "youtu.be", "ytimg.com", "openai.com", "chatgpt.com", "oaistatic.com",
+            "anthropic.com", "claude.ai", "github.com", "githubusercontent.com", "x.com", "twitter.com",
+            "twimg.com", "reddit.com", "spotify.com", "scdn.co", "cloudflare.com", "discord.com",
+            "telegram.org", "t.me", "wikipedia.org",
+        )
+
         for key, entry in stats_copy.items():
             if not entry.get("can_route"):
                 continue
             if key in manual_map or f"key:{key}" in blacklist:
                 continue
-            if key in AUTOPILOT_PROTECTED_KEYS or (
+            is_browser = entry.get("category") == "browser"
+            if (not is_browser) and (key in AUTOPILOT_PROTECTED_KEYS or (
                 WINDOWS and key.startswith("proc:") and key[5:] in WINDOWS_PROTECTED
-            ):
+            )):
                 continue
 
             name = entry.get("name", key)
             c_bytes = entry.get("clash_dl", 0) + entry.get("clash_ul", 0)
+            min_host_bytes = 8 * 1024 * 1024 if is_browser else 48 * 1024
 
-            if c_bytes >= 64 * 1024:
+            if c_bytes >= min_host_bytes:
                 hosts = entry.get("hosts") or {}
                 clash_hosts = sorted(
-                    [(h, hv.get("c", 0)) for h, hv in hosts.items() if hv.get("c", 0) >= 48 * 1024],
+                    [(h, hv.get("c", 0)) for h, hv in hosts.items() if hv.get("c", 0) >= min_host_bytes],
                     key=lambda kv: kv[1],
                     reverse=True,
                 )
 
-                if (key in SHARED_CLI_KEYS or key.startswith("dom:") or entry.get("category") == "audio"
+                if (is_browser or key in SHARED_CLI_KEYS or key.startswith("dom:") or entry.get("category") == "audio"
                         or (WINDOWS and key.startswith("proc:") and key[5:] in WINDOWS_DOWNLOADERS)):
                     for h_dom, _h_bytes in clash_hosts[:3]:
                         if not h_dom or "." not in h_dom or re.match(r"^\d+\.\d+\.\d+\.\d+$", h_dom):
+                            continue
+                        if is_browser and any(h_dom == s or h_dom.endswith("." + s) for s in browser_protected_suffixes):
                             continue
                         if (f"dom:{h_dom}" in blacklist or h_dom in auto_doms
                                 or not public_domain(h_dom)):
@@ -1517,6 +1620,11 @@ class SmartControllerEngine:
             if revision != self._source_revision:
                 self.apply_to_clash_verge()
                 return
+            if (self.settings.get("throttle") or {}).get("enabled"):
+                live_port = getattr(self.throttle_proxy, "port", 0)
+                if not live_port or getattr(self, "_applied_throttle_port", 0) != live_port:
+                    self.apply_to_clash_verge()
+                    return
             status, response = self.mihomo.request("GET", "/rules", timeout=3)
             if status != 200 or not isinstance(response, dict):
                 return
@@ -1894,7 +2002,7 @@ class SmartControllerEngine:
                     ul = int(c.get("upload") or 0)
                     chains = c.get("chains") or []
                     leaf_node = chains[0] if chains else "DIRECT"
-                    is_wifi = (leaf_node in ("DIRECT", "REJECT", "PASS"))
+                    is_wifi = (leaf_node in ("DIRECT", "REJECT", "PASS", bandwidth_limiter.THROTTLE_PROXY_NAME))
 
                     prev = self.seen_conns.get(cid)
                     if prev is None:
@@ -2010,6 +2118,14 @@ class SmartControllerEngine:
                     k: {"clash": v["clash"] / dt, "wifi": v["wifi"] / dt}
                     for k, v in item_tick.items()
                 }
+                media_now, media_labels = bandwidth_limiter.is_media_active_in_connections(conns, self.item_speeds)
+                if media_now:
+                    self._media_active = True
+                    self._media_labels = media_labels
+                    self._media_last_seen_ts = now
+                elif self._media_active and (now - self._media_last_seen_ts) >= 15.0:
+                    self._media_active = False
+                    self._media_labels = []
 
         self._save_counter += 1
         if self._save_counter >= 6:
@@ -2207,6 +2323,14 @@ class SmartControllerEngine:
                 add_r("DOMAIN-SUFFIX", key[4:], target_tok)
 
         manual_map = self.settings.get("app_policies", {})
+
+        throttle_cfg = self.settings.get("throttle") or {}
+        if throttle_cfg.get("enabled"):
+            for tkey in self._collect_throttled_keys():
+                if manual_map.get(tkey) == "PROXY":
+                    continue
+                emit_key_rules(tkey, bandwidth_limiter.THROTTLE_PROXY_NAME)
+
         for key, pol in manual_map.items():
             if pol == "DIRECT":
                 emit_key_rules(key, "DIRECT")
@@ -2300,12 +2424,25 @@ class SmartControllerEngine:
                         or not (groups.get("proxies", {}).get(main_group) or {}).get("all")
                         or "," in main_group or any(c in main_group for c in "\r\n")):
                     return fail("未找到可用的主代理组，原有分流仍生效。")
+            extra_proxies = None
+            if not restore and (self.settings.get("throttle") or {}).get("enabled"):
+                try:
+                    tport = self.throttle_proxy.start()
+                    extra_proxies = [{
+                        "name": bandwidth_limiter.THROTTLE_PROXY_NAME,
+                        "type": "socks5",
+                        "server": "127.0.0.1",
+                        "port": tport,
+                        "udp": False,
+                    }]
+                except OSError as exc:
+                    return fail(f"无法启动本地限速代理：{exc}")
             rules = [
                 f"{kind},{value},{main_group if target == '__MAIN_PROXY__' else target}"
                 for kind, value, target in rule_tuples
             ]
             try:
-                payload = self._transform_clash_verge_yaml(raw, rules, fallback, mode, tun)
+                payload = self._transform_clash_verge_yaml(raw, rules, fallback, mode, tun, extra_proxies=extra_proxies)
                 if source.stat().st_mtime_ns != source_revision:
                     return fail("Clash 正在更新配置，请稍后重试。")
             except (OSError, ValueError) as exc:
@@ -2319,11 +2456,267 @@ class SmartControllerEngine:
             self.settings["last_injected_rules"] = rules
             self.settings["routing_enabled"] = bool(rules or fallback)
             self._save_settings()
-        # Newly established connections pick up the new rules without interrupting transfers.
+            throttle_enabled = not restore and bool((self.settings.get("throttle") or {}).get("enabled"))
+            self._applied_throttle_port = self.throttle_proxy.port if throttle_enabled else 0
+        # Close pre-existing DIRECT connections of throttled downloaders & leaking proxy connections of DIRECT domains.
+        if not restore:
+            threading.Thread(
+                target=lambda: (
+                    self._close_bypassed_throttled_connections() if throttle_enabled else 0,
+                    self._close_leaking_direct_domain_connections(),
+                ),
+                daemon=True,
+            ).start()
         return True
 
+    def _close_leaking_direct_domain_connections(self) -> int:
+        """Close active proxy connections whose domain is configured as DIRECT (prevents post-wake proxy leaks)."""
+        with self.lock:
+            direct_doms = []
+            for item in self.settings.get("custom_domains", []):
+                if item.get("policy") == "DIRECT" and item.get("domain"):
+                    direct_doms.append(item["domain"].strip().lower())
+            if self.settings.get("autopilot_enabled"):
+                bl = set(self.settings.get("auto_blacklist", []))
+                for dom, dinfo in self.settings.get("auto_domains", {}).items():
+                    if f"dom:{dom}" not in bl and dinfo.get("policy") == "DIRECT":
+                        direct_doms.append(dom.strip().lower())
+        if not direct_doms:
+            return 0
+        status, data = self.mihomo.request("GET", "/connections", timeout=2.5)
+        if status != 200 or not isinstance(data, dict):
+            return 0
+        closed = 0
+        safe_leaves = ("DIRECT", "REJECT", "PASS", bandwidth_limiter.THROTTLE_PROXY_NAME)
+        for c in data.get("connections") or []:
+            cid = c.get("id")
+            if not cid:
+                continue
+            chains = c.get("chains") or []
+            leaf = chains[0] if chains else "DIRECT"
+            if leaf in safe_leaves:
+                continue
+            host = ((c.get("metadata") or {}).get("host") or "").strip().lower()
+            if not host:
+                continue
+            if any(host == d or host.endswith("." + d) for d in direct_doms):
+                st, _ = self.mihomo.request("DELETE", f"/connections/{cid}", timeout=1.5)
+                if st in (200, 204):
+                    closed += 1
+        return closed
+
+    def _close_bypassed_throttled_connections(self) -> int:
+        """Close pre-existing DIRECT TCP connections of throttled apps so they reconnect through CTM-限速直连."""
+        with self.lock:
+            tcfg = dict(self.settings.get("throttle") or {})
+            manual_map = dict(self.settings.get("app_policies") or {})
+        if not tcfg.get("enabled"):
+            return 0
+        status, data = self.mihomo.request("GET", "/connections", timeout=2.5)
+        if status != 200 or not isinstance(data, dict):
+            return 0
+        closed = 0
+        for c in data.get("connections") or []:
+            cid = c.get("id")
+            if not cid:
+                continue
+            meta = c.get("metadata") or {}
+            if (meta.get("network") or "").lower() != "tcp":
+                continue
+            chains = c.get("chains") or []
+            leaf = chains[0] if chains else "DIRECT"
+            if leaf != "DIRECT":
+                continue
+            key, name, *_ = self.classify_connection(c)
+            if manual_map.get(key) == "PROXY":
+                continue
+            proc_low = (meta.get("process") or "").strip().lower()
+            is_throttled = self._is_key_throttled(key, name)
+            if not is_throttled and tcfg.get("auto_include_downloaders", True) and proc_low in bandwidth_limiter.DEFAULT_DOWNLOAD_PROCS:
+                if (tcfg.get("apps") or {}).get(f"proc:{meta.get('process')}") is not False:
+                    is_throttled = True
+            if is_throttled:
+                st, _ = self.mihomo.request("DELETE", f"/connections/{cid}", timeout=1.5)
+                if st in (200, 204):
+                    closed += 1
+        return closed
+
+    def _get_physical_iface_for_throttle(self):
+        if WINDOWS:
+            sig = self.prober.network_signature()
+            return sig[0] if sig else 0
+        return self.prober._get_physical_iface()
+
+    def _is_key_throttled(self, key: str, name: str = "") -> bool:
+        tcfg = self.settings.get("throttle") or {}
+        apps = tcfg.get("apps") or {}
+        if key in apps:
+            return bool(apps[key])
+        if tcfg.get("auto_include_downloaders", True):
+            return bandwidth_limiter.is_default_download_item(key, name)
+        return False
+
+    def _collect_throttled_keys(self) -> list:
+        tcfg = self.settings.get("throttle") or {}
+        apps = tcfg.get("apps") or {}
+        keys = []
+        seen = set()
+
+        def add_k(k: str):
+            if k and k not in seen:
+                seen.add(k)
+                keys.append(k)
+
+        for k, enabled in apps.items():
+            if enabled:
+                add_k(k)
+        if tcfg.get("auto_include_downloaders", True):
+            default_keys = (
+                ["proc:baidunetdisk.exe", "proc:baidunetdiskhost.exe", "proc:thunder.exe",
+                 "proc:downloadsdkserver.exe", "proc:steam.exe", "proc:qbittorrent.exe",
+                 "proc:motrix.exe", "proc:aria2c.exe", "proc:idman.exe"]
+                if WINDOWS else
+                ["proc:baidunetdiskhost", "app:/Applications/BaiduNetdisk.app",
+                 "proc:Thunder", "proc:steam_osx", "proc:qBittorrent",
+                 "proc:Transmission", "proc:Motrix", "proc:aria2c"]
+            )
+            for dk in default_keys:
+                if apps.get(dk) is False:
+                    continue
+                add_k(dk)
+            for k, info in list(self.installed_apps.items()):
+                if apps.get(k) is False:
+                    continue
+                if bandwidth_limiter.is_default_download_item(k, info.get("name", "")):
+                    add_k(k)
+            for k, st in list(self.stats.items()):
+                if apps.get(k) is False:
+                    continue
+                if bandwidth_limiter.is_default_download_item(k, st.get("name", "")):
+                    add_k(k)
+        return keys
+
+    def run_throttle_cycle(self, force_wifi: bool = False):
+        now = time.monotonic()
+        with self.lock:
+            tcfg = dict(self.settings.get("throttle") or {})
+            enabled = bool(tcfg.get("enabled"))
+            sleep_full_speed = bool(tcfg.get("sleep_full_speed", False))
+            mode = tcfg.get("mode") or "auto"
+            isp_max = float(tcfg.get("isp_max_mbs") or 0.0)
+            manual_lim = float(tcfg.get("manual_limit_mbs") or 10.0)
+            media_active = self._media_active
+            prev_pct = self._throttle_pct
+
+        if force_wifi or not self._wifi_link_info or (now - self._wifi_link_checked_at) >= 25.0:
+            w_info = bandwidth_limiter.probe_wifi_link_info()
+            if WINDOWS and not w_info.get("gateway"):
+                sig = self.prober.network_signature()
+                if len(sig) >= 3 and sig[2]:
+                    w_info["gateway"] = sig[2]
+            with self.lock:
+                self._wifi_link_info = w_info
+                self._wifi_link_checked_at = now
+        else:
+            with self.lock:
+                w_info = dict(self._wifi_link_info)
+
+        if not enabled:
+            self.throttle_proxy.set_rate(0.0, 0.0)
+            with self.lock:
+                self._throttle_pct = 100
+                self._throttle_limit_mbs = 0.0
+                self._throttle_reason = "未开启限速"
+            return
+
+        if sleep_full_speed:
+            self.throttle_proxy.set_rate(0.0, 0.0)
+            with self.lock:
+                self._throttle_pct = 100
+                self._throttle_limit_mbs = 0.0
+                self._throttle_reason = "🌙 睡觉全速下载已开启，家里 Wi-Fi 100% 放开给网盘下载"
+            return
+
+        gw = w_info.get("gateway") or ""
+        rtt_ms, lost = bandwidth_limiter.probe_gateway_rtt(gw) if gw else (None, False)
+        wifi_eff = float(w_info.get("wifi_effective_mbs") or 0.0)
+        if wifi_eff > 0 and isp_max > 0:
+            base_max = min(wifi_eff, isp_max)
+        elif isp_max > 0:
+            base_max = isp_max
+        elif wifi_eff > 0:
+            base_max = wifi_eff
+        else:
+            base_max = 12.0
+
+        decision = bandwidth_limiter.compute_adaptive_target(
+            mode=mode,
+            base_max_mbs=base_max,
+            manual_limit_mbs=manual_lim,
+            media_active=media_active,
+            gateway_rtt_ms=rtt_ms,
+            gateway_lost=lost,
+            prev_pct=prev_pct,
+            band=w_info.get("band") or "",
+        )
+        lim_mbs = float(decision["limit_mbs"])
+        dl_bps = lim_mbs * 1024 * 1024 if lim_mbs > 0 else 0.0
+        ul_bps = max(512 * 1024.0, dl_bps * 0.25) if dl_bps > 0 else 0.0
+        self.throttle_proxy.set_rate(dl_bps, ul_bps)
+        last_sweep = getattr(self, "_last_bypass_sweep_ts", 0.0)
+        if (now - last_sweep) >= 12.0:
+            self._last_bypass_sweep_ts = now
+            self._close_bypassed_throttled_connections()
+            self._close_leaking_direct_domain_connections()
+        with self.lock:
+            self._gateway_rtt_ms = rtt_ms
+            self._gateway_lost = lost
+            self._throttle_pct = int(decision["pct"])
+            self._throttle_limit_mbs = lim_mbs
+            self._throttle_reason = decision["reason"]
+
+    def _get_throttle_state(self) -> dict:
+        tcfg = self.settings.get("throttle") or {}
+        w_info = dict(self._wifi_link_info or {})
+        dl_bps, ul_bps, active_conns = self.throttle_proxy.sample_speeds()
+        wifi_eff = float(w_info.get("wifi_effective_mbs") or 0.0)
+        isp_max = float(tcfg.get("isp_max_mbs") or 0.0)
+        if wifi_eff > 0 and isp_max > 0:
+            base_max = min(wifi_eff, isp_max)
+        elif isp_max > 0:
+            base_max = isp_max
+        elif wifi_eff > 0:
+            base_max = wifi_eff
+        else:
+            base_max = 12.0
+        return {
+            "enabled": bool(tcfg.get("enabled")),
+            "sleep_full_speed": bool(tcfg.get("sleep_full_speed", False)),
+            "mode": tcfg.get("mode") or "auto",
+            "isp_max_mbs": isp_max,
+            "manual_limit_mbs": float(tcfg.get("manual_limit_mbs") or 10.0),
+            "auto_include_downloaders": bool(tcfg.get("auto_include_downloaders", True)),
+            "proxy_port": self.throttle_proxy.port,
+            "active_conns": active_conns,
+            "current_dl_bps": dl_bps,
+            "current_ul_bps": ul_bps,
+            "wifi_band": w_info.get("band") or "",
+            "wifi_phy": w_info.get("phy_mode") or "",
+            "wifi_tx_mbps": float(w_info.get("tx_rate_mbps") or 0.0),
+            "wifi_effective_mbs": wifi_eff,
+            "base_max_mbs": round(base_max, 2),
+            "gateway_rtt_ms": self._gateway_rtt_ms,
+            "gateway_lost": self._gateway_lost,
+            "media_active": self._media_active,
+            "media_labels": list(self._media_labels),
+            "effective_pct": self._throttle_pct,
+            "effective_limit_mbs": self._throttle_limit_mbs,
+            "reason": self._throttle_reason,
+            "throttled_count": len(self._collect_throttled_keys()) if tcfg.get("enabled") else 0,
+        }
+
     @staticmethod
-    def _transform_clash_verge_yaml(raw, rules, fallback, mode, tun):
+    def _transform_clash_verge_yaml(raw, rules, fallback, mode, tun, extra_proxies=None):
         def root_scalar(text, key, value):
             regex = rf"(?m)^{key}:[^\r\n]*"
             return re.sub(regex, f"{key}: {value}", text, count=1) if re.search(regex, text) else f"{key}: {value}\n{text}"
@@ -2340,6 +2733,24 @@ class SmartControllerEngine:
                               tun_block["body"], count=1)
             text = text[:tun_block.start("body")] + tun_body + text[tun_block.end("body"):]
 
+        if not rules and not fallback and not extra_proxies:
+            return text
+        if extra_proxies:
+            p_head = re.search(r"(?m)^proxies:[ \t]*(?:\[\])?[ \t]*(?:#.*)?$", text)
+            if p_head:
+                p_tail = text[p_head.end():]
+                p_end_m = re.search(r"(?m)^[^ \t\r\n#-][^\n]*:", p_tail)
+                p_end = p_end_m.start() if p_end_m else len(p_tail)
+                p_block = p_tail[:p_end]
+                p_indent_m = re.search(r"(?m)^([ \t]*)-[ \t]+", p_block)
+                p_prefix = p_indent_m[1] if p_indent_m else ""
+                p_items = "".join(
+                    f"\n{p_prefix}- {json.dumps(px, ensure_ascii=False)}" for px in extra_proxies
+                )
+                text = text[:p_head.start()] + "proxies:" + p_items + p_block + p_tail[p_end:]
+            else:
+                p_items = "".join(f"\n- {json.dumps(px, ensure_ascii=False)}" for px in extra_proxies)
+                text = f"proxies:{p_items}\n" + text
         if not rules and not fallback:
             return text
         heading = re.search(r"(?m)^rules:[ \t]*(?:\[\])?[ \t]*(?:#.*)?$", text)
@@ -2387,6 +2798,9 @@ class SmartControllerEngine:
             self.settings["auto_blacklist"] = []
             self.settings["autopilot_logs"] = []
             self.settings["custom_domains"] = []
+            self.settings["throttle"]["enabled"] = False
+            self.settings["throttle"]["apps"] = {}
+            self.throttle_proxy.set_rate(0.0, 0.0)
             self.rules_error = ""
             self._save_settings()
             return True
@@ -2518,6 +2932,7 @@ class SmartControllerEngine:
                     "clash_speed": spd["clash"],
                     "wifi_speed": spd["wifi"],
                     "active_conns": self.active_counts.get(key, 0),
+                    "throttled": self._is_key_throttled(key, v["name"]),
                     "top_hosts": top_hosts,
                 })
 
@@ -2556,6 +2971,7 @@ class SmartControllerEngine:
                     "clash_total": c_tot,
                     "wifi_total": w_tot,
                     "active_conns": self.active_counts.get(key, 0),
+                    "throttled": self._is_key_throttled(key, info["name"]),
                 })
             apps_list.sort(key=lambda a: (
                 0 if a["is_manual"] else 1,
@@ -2577,6 +2993,7 @@ class SmartControllerEngine:
                 "autopilot_enabled": bool(self.settings.get("autopilot_enabled")),
                 "autopilot_logs": list(self.settings.get("autopilot_logs", []))[:15],
                 "presets": dict(self.settings["presets"]),
+                "throttle": self._get_throttle_state(),
                 "traffic_alerts": list(self.traffic_alerts),
                 "custom_domains": list(self.settings["custom_domains"]),
                 "active_rule_count": len(self.settings.get("last_injected_rules") or []),
@@ -2642,6 +3059,15 @@ def node_health_worker():
         except Exception as exc:
             print(f"节点检测失败：{type(exc).__name__}", flush=True)
         time.sleep(NODE_CHECK_INTERVAL)
+
+
+def throttle_worker():
+    while True:
+        try:
+            ENGINE.run_throttle_cycle()
+        except Exception:
+            pass
+        time.sleep(4.0)
 
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -2712,7 +3138,12 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         try:
             body = self._read_json()
-            if any(not isinstance(value, (str, bool, dict)) for value in body.values()):
+            numeric_fields = ("isp_max_mbs", "manual_limit_mbs") if parsed.path == "/api/set_throttle_config" else ()
+            for key, value in body.items():
+                if isinstance(value, (str, bool, dict)):
+                    continue
+                if key in numeric_fields and type(value) in (int, float) and math.isfinite(value):
+                    continue
                 raise ValueError("参数类型无效")
             for name in ("key", "preset_id", "domain", "policy", "note", "group", "node", "target_id"):
                 if name in body and not isinstance(body[name], str):
@@ -2723,7 +3154,7 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 not isinstance(body["action"], dict) or any(not isinstance(v, str) for v in body["action"].values())
             ):
                 raise ValueError("参数类型无效")
-        except (ValueError, OSError):
+        except (ValueError, OSError, OverflowError):
             self._send_json({"ok": False, "error": "无效的 JSON 请求"}, 400)
             return
 
@@ -2844,12 +3275,72 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             restored = ENGINE.restore_original_clash_verge()
             self._send_json({"ok": restored, "state": ENGINE.get_state_snapshot(), "error": ENGINE.rules_error})
 
+        elif parsed.path == "/api/set_throttle_config":
+            needs_reload = False
+            needs_wifi_probe = False
+            with ENGINE.lock:
+                tcfg = ENGINE.settings.setdefault("throttle", {})
+                if "enabled" in body:
+                    tcfg["enabled"] = bool(body["enabled"])
+                    needs_reload = True
+                    needs_wifi_probe = True
+                if "sleep_full_speed" in body:
+                    tcfg["sleep_full_speed"] = bool(body["sleep_full_speed"])
+                if "mode" in body and body["mode"] in ("auto", "manual"):
+                    tcfg["mode"] = body["mode"]
+                    needs_wifi_probe = True
+                if "isp_max_mbs" in body:
+                    try:
+                        val = float(body["isp_max_mbs"])
+                        tcfg["isp_max_mbs"] = max(0.0, min(2000.0, val))
+                        needs_wifi_probe = True
+                    except (TypeError, ValueError):
+                        pass
+                if "manual_limit_mbs" in body:
+                    try:
+                        val = float(body["manual_limit_mbs"])
+                        tcfg["manual_limit_mbs"] = max(0.5, min(2000.0, val))
+                    except (TypeError, ValueError):
+                        pass
+                if "auto_include_downloaders" in body and type(body["auto_include_downloaders"]) is bool:
+                    tcfg["auto_include_downloaders"] = body["auto_include_downloaders"]
+                    needs_reload = True
+                ENGINE._save_settings()
+            ENGINE.run_throttle_cycle(force_wifi=needs_wifi_probe)
+            reloaded = ENGINE.apply_to_clash_verge() if needs_reload else True
+            self._send_json({"ok": True, "hot_reloaded": reloaded, "state": ENGINE.get_state_snapshot()})
+
+        elif parsed.path == "/api/toggle_app_throttle":
+            key = (body.get("key") or "").strip()
+            enabled = bool(body.get("enabled"))
+            if not key:
+                self._send_json({"ok": False, "error": "缺少软件标识"}, 400)
+                return
+            with ENGINE.lock:
+                tcfg = ENGINE.settings.setdefault("throttle", {})
+                tcfg.setdefault("apps", {})[key] = enabled
+                if enabled and not tcfg.get("enabled"):
+                    tcfg["enabled"] = True
+                ENGINE._save_settings()
+            ENGINE.run_throttle_cycle(force_wifi=False)
+            reloaded = ENGINE.apply_to_clash_verge()
+            self._send_json({"ok": True, "hot_reloaded": reloaded, "state": ENGINE.get_state_snapshot()})
+
         else:
             self._send_json({"ok": False, "error": "Not found"}, 404)
 
 
 def main():
     global CV_DIR, DATA_DIR, SETTINGS_FILE, STATS_FILE, CONTROLLER_SOCKET, CONTROLLER_PORT, ENGINE
+    if not WINDOWS:
+        try:
+            import resource
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            target = min(16384, hard) if hard > 0 else 16384
+            if soft < target:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description="启动 Clash 分流与流量管家")
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--port", type=int, default=PORT)
@@ -2901,6 +3392,7 @@ def main():
         threading.Thread(target=background_poller, daemon=True).start()
         threading.Thread(target=autopilot_worker, daemon=True).start()
         threading.Thread(target=node_health_worker, daemon=True).start()
+        threading.Thread(target=throttle_worker, daemon=True).start()
         print(f"流量管家：{url}（Ctrl+C 停止）", flush=True)
         if args.open:
             webbrowser.open(url)

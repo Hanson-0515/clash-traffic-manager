@@ -169,6 +169,15 @@ def smoke():
                 assert request("/api/add_domain", {"domain": "bad.example.com,PROXY", "policy": "DIRECT"})[0] == 400
                 assert not fake.attempts
 
+                throttle_status, throttle_state = request("/api/set_throttle_config", {
+                    "mode": "manual", "manual_limit_mbs": 2.5, "isp_max_mbs": 20,
+                })
+                assert throttle_status == 200 and throttle_state["ok"], (throttle_status, throttle_state)
+                assert throttle_state["state"]["throttle"]["manual_limit_mbs"] == 2.5
+                assert throttle_state["state"]["throttle"]["isp_max_mbs"] == 20
+                assert request("/api/set_throttle_config", {"manual_limit_mbs": float("inf")})[0] == 400
+                assert request("/api/reset_stats", {"manual_limit_mbs": 2.5})[0] == 400
+
                 _, added = request("/api/add_domain", {"domain": "cdn.example.com", "policy": "DIRECT"})
                 assert added["hot_reloaded"]
                 result = fake.attempts[-1]

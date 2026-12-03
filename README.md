@@ -1,10 +1,10 @@
-# Clash 分流与流量管家 v1.1.0
+# Clash 分流与流量管家 v1.2.0
 
-查看哪些软件在消耗 Clash 节点流量，区分上传、下载和直连，按进程或域名设置分流。可以直接使用本地面板，也可以安装为 Codex Skill。
+查看哪些软件在消耗 Clash 节点流量，区分上传、下载和直连，按进程或域名设置分流，并提供**影音优先自适应限速**、**🌙 睡觉全速下载开关**、**浏览器大文件自动切 Wi-Fi** 与**多分组慢/断节点自动切换**。可以直接使用本地面板，也可以安装为 Skill。
 
 ## 下载
 
-[下载 v1.1.0（Windows 与 macOS）](../../releases/latest)。解压完整 ZIP 后运行对应系统的启动文件。请先准备自己的 Clash Verge Rev 订阅。
+[下载 v1.2.0（Windows 与 macOS）](https://github.com/Hanson-0515/clash-traffic-manager/releases/latest)。解压完整 ZIP 后运行对应系统的启动文件。请先准备自己的 Clash Verge Rev 订阅。
 
 ## Windows 快速开始
 
@@ -26,13 +26,15 @@ Windows 把整个 `clash-traffic-manager` 文件夹放进 `%USERPROFILE%\.codex\
 
 - **账单与提醒**显示 Clash 能看到的连接。节点流量是采样估计，套餐扣量以订阅服务商为准。大流量提醒默认开启，同一进程在一段连续活动中每累计 500 MiB 节点流量写一条记录。桌面提醒的显示受系统通知权限和勿扰设置影响。
 - **Windows 软件分流**按 Clash 提供的可执行文件名识别进程。列表来自正在运行或有流量记录的进程，同名可执行文件使用同一规则。没有进程信息时可按域名分流。
-- **自动分流**默认关闭。开启后，管家用当前物理网卡对识别到的下载域名做 TLS 握手验证。Windows 选择有 IPv4 默认路由的活动物理网卡，可以是 Wi-Fi 或网线。探测通过后才加入该域名的自动直连规则。探测失败沿用原路由。检测到网络变化后会清除旧结果并重测，也可点击「重新检测当前网络」。
-- **节点故障切换**默认关闭。开启后，检测主选择组当前节点，连续三次失败才按美国、日本、新加坡依次找备用节点。
+- **影音优先防卡顿与睡觉全速开关（v1.2.0 新增）**：通过本地 SOCKS5 预约式平滑限速代理（`CTM-限速直连`，支持绕过 TUN Fake-IP 的物理网卡直连 DNS）自动给百度网盘/迅雷/Steam 等下载软件限速。听音乐/看视频或路由器延迟飙升时自动降速（最低可至 `10% / 0.5 MB/s`），无影音时自动放开全速；面板顶部提供一键 **🌙 睡觉全速下载** 开关，取消管家施加的下载限速。
+- **自动分流与防偷跑（v1.2.0 增强）**：开启全自动托管后，管家用当前物理网卡对下载域名（含浏览器单域名 `>= 8 MB` 大文件下载，自动避开 Google/AI/YouTube 等保护域名）做 TLS 握手验证，直连通过即自动切至家里 Wi-Fi；规则生效或唤醒重载后自动清理绕过限速或偷跑代理的旧连接。
+- **多分组慢/断节点自动切换（v1.2.0 增强）**：开启后同时巡检主分组及 `AI`、`Google`、`兜底分流` 等选择组，遇断线或连续高延迟（`>= 450 ms`）自动切换至明显更快的健康节点。
 - **运行时规则**保留 Clash 的订阅和全局脚本。管家不会自动切换 TUN。需要撤回时在面板用「恢复初始」移除管家规则，再退出。若已退出，可在 Clash 重新载入自己的订阅。一个 Clash 内核只由一份管家管理。
+- **DNS**：限速代理遇到系统 DNS 解析失败或只返回 Clash Fake-IP 时，会尝试通过物理网卡向内置公共 DNS 查询目标域名。
 - **数据位置**Windows 为 `%LOCALAPPDATA%\Clash Traffic Manager\`，macOS 为 `~/Library/Application Support/Clash Traffic Manager/`。这些目录存有本机统计和分流设置。发行包只包含源码与说明。
 
 端口冲突时，Windows 可运行 `start.bat --port 17892`，macOS 可运行 `./start.command --port 17892`。特殊安装可传 `--clash-dir`，Windows 使用 `--controller-port` 检查本机配置中的控制端口，macOS 也可传 `--controller-socket`。用 `python scripts/server.py --help` 查看参数。
 
 ## 验证与许可
 
-运行 `python -B tests/smoke.py` 可用模拟的本机 Mihomo 测试启动、流量读取、控制接口权限、规则载入和恢复。这项测试使用模拟控制接口，无需真实订阅。已在 macOS 上验证连接真实 Clash，Windows 的桌面提醒和物理网卡探测仍待真机验证。项目源码采用 [MIT 许可证](LICENSE)。
+运行 `python3 -B tests/smoke.py` 与 `python3 -B -m unittest discover -s tests -p "test_*.py" -v`。测试使用模拟 Clash 接口，覆盖本地控制接口、限速数值、规则载入和撤回，以及并发限速、Fake-IP 识别和 `EMFILE` 恢复。Windows 桌面提醒和物理网卡探测仍待真机验证。项目源码采用 [MIT 许可证](LICENSE)。

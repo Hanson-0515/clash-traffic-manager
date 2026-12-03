@@ -255,6 +255,79 @@
     .switch input:checked + .slider { background-color: var(--wifi); }
     .switch input:checked + .slider:before { transform: translateX(20px); }
 
+    /* Throttle / Media-Priority Panel */
+    .throttle-card {
+      background: linear-gradient(135deg, #f0f9ff 0%, #f5f3ff 100%);
+      border: 1px solid #bae6fd; border-radius: var(--radius);
+      padding: 16px 20px; box-shadow: var(--shadow); margin-bottom: 16px;
+    }
+    .throttle-card.active { border-color: #0ea5e9; }
+    .throttle-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .throttle-metrics {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;
+    }
+    .t-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 5px 10px; border-radius: 99px; font-size: 12px; font-weight: 600;
+      background: rgba(255,255,255,0.88); border: 1px solid #e2e8f0; color: var(--text);
+    }
+    .t-pill.good { border-color: #86efac; color: #166534; background: #f0fdf4; }
+    .t-pill.warn { border-color: #fcd34d; color: #92400e; background: #fffbeb; }
+    .t-pill.bad  { border-color: #fca5a5; color: #991b1b; background: #fef2f2; }
+    .t-pill.media { border-color: #c4b5fd; color: #5b21b6; background: #f5f3ff; }
+    .throttle-controls {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      margin-top: 12px; padding-top: 12px; border-top: 1px dashed #cbd5e1;
+      font-size: 12.5px;
+    }
+    .t-mode-btn, .t-isp-btn {
+      padding: 5px 11px; border-radius: 8px; border: 1px solid #cbd5e1;
+      background: #fff; color: var(--text); font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: 0.15s;
+    }
+    .t-mode-btn.active, .t-isp-btn.active {
+      background: #0284c7; color: #fff; border-color: #0284c7;
+    }
+    .t-num-input {
+      width: 74px; padding: 5px 8px; border-radius: 8px; border: 1px solid #cbd5e1;
+      font-size: 12.5px; font-weight: 600; background: #fff;
+    }
+    .throttle-reason {
+      margin-top: 8px; font-size: 12px; color: #334155;
+    }
+    .sleep-mode-bar {
+      margin-top: 12px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1.5px solid #cbd5e1;
+      background: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      transition: all 0.2s ease;
+    }
+    .sleep-mode-bar.on {
+      border-color: #6366f1;
+      background: linear-gradient(90deg, #eef2ff 0%, #e0e7ff 100%);
+    }
+    .sleep-mode-bar .sleep-title {
+      font-weight: 700; font-size: 13.5px; color: #1e293b;
+    }
+    .sleep-mode-bar.on .sleep-title { color: #3730a3; }
+    .sleep-mode-bar .sleep-desc {
+      font-size: 12px; color: var(--muted); margin-top: 2px;
+    }
+    .btn-throttle-mini {
+      padding: 3px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
+      border: 1px solid #cbd5e1; background: #fff; color: #475569;
+      cursor: pointer; transition: 0.15s; margin-top: 4px;
+    }
+    .btn-throttle-mini:hover { border-color: #0284c7; color: #0284c7; }
+    .btn-throttle-mini.on {
+      background: #e0f2fe; border-color: #0284c7; color: #0369a1;
+    }
+
     /* Tabs & Filters */
     .tabs-bar { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; }
     .tab-btn {
@@ -574,6 +647,63 @@
             <p>防止下载大模型权重或国内云存储文件时误走美国节点</p>
           </div>
           <div class="switch"><input type="checkbox" data-preset="model_mirrors_direct" /><span class="slider"></span></div>
+        </label>
+      </div>
+    </section>
+
+    <!-- 5.5 影音优先防卡顿（智能限速下载） -->
+    <section class="throttle-card" id="throttleSection">
+      <div class="throttle-head">
+        <div>
+          <div class="section-title" style="margin-bottom:2px;">
+            <span>🎵 影音优先防卡顿（按 Wi-Fi 速度自动限速下载）</span>
+          </div>
+          <div style="font-size:12.2px;color:var(--muted);">
+            听音乐/看视频或路由器延迟飙升时，自动按当前 Wi-Fi 速率把下载软件压到 65%–80%；平时没看视频自动放开全速下载。
+          </div>
+        </div>
+        <label class="switch" title="开启/关闭影音优先智能限速">
+          <input type="checkbox" id="throttleEnabledToggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="sleep-mode-bar" id="sleepModeBar">
+        <div>
+          <div class="sleep-title">🌙 睡觉全速下载（全部 Wi-Fi 给网盘）</div>
+          <div class="sleep-desc">打开后无视后台音乐/视频，把家里 100% Wi-Fi 带宽放开给网盘下载；睡醒关掉立刻恢复防卡顿保护。</div>
+        </div>
+        <label class="switch" title="开启/关闭睡觉全速下载模式">
+          <input type="checkbox" id="sleepFullSpeedToggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="throttle-metrics" id="throttleMetrics"></div>
+      <div class="throttle-reason" id="throttleReason">正在检测当前 Wi-Fi 速率与路由器延迟…</div>
+
+      <div class="throttle-controls">
+        <span style="font-weight:600;color:#475569;">调速模式：</span>
+        <button class="t-mode-btn" id="btnThrottleAuto" data-tmode="auto">🤖 自动（随 Wi-Fi 与影音动态调）</button>
+        <button class="t-mode-btn" id="btnThrottleManual" data-tmode="manual">🎚️ 手动固定限速</button>
+
+        <span style="margin-left:6px;font-weight:600;color:#475569;">宽带上限：</span>
+        <button class="t-isp-btn" data-isp="0">自动测 Wi-Fi</button>
+        <button class="t-isp-btn" data-isp="12.5">100M</button>
+        <button class="t-isp-btn" data-isp="37.5">300M</button>
+        <button class="t-isp-btn" data-isp="62.5">500M</button>
+        <button class="t-isp-btn" data-isp="115">1000M</button>
+
+        <span id="manualLimitWrap" style="display:inline-flex;align-items:center;gap:6px;">
+          <span style="font-weight:600;color:#475569;">固定限速：</span>
+          <input type="number" id="manualLimitInput" class="t-num-input" min="0.5" max="2000" step="0.5" value="10" />
+          <span>MB/s</span>
+          <button class="t-mode-btn" id="btnApplyManualLimit">应用</button>
+        </span>
+
+        <label style="display:inline-flex;align-items:center;gap:5px;margin-left:auto;cursor:pointer;color:#475569;">
+          <input type="checkbox" id="autoDownloadersToggle" checked />
+          <span>自动纳管百度网盘/迅雷/Steam 等下载器</span>
         </label>
       </div>
     </section>
@@ -913,6 +1043,10 @@
       const unlockHtml = (item.is_manual && STATE && STATE.autopilot_enabled)
         ? `<button class="unlock-link" data-unlock="${esc(item.key)}" data-uname="${esc(item.name)}">交回自动托管</button>`
         : '';
+      const isThrottled = !!item.throttled;
+      const throttleBtn = (item.ui_policy !== 'PROXY')
+        ? `<button class="btn-throttle-mini ${isThrottled ? 'on' : ''}" data-throttle-key="${esc(item.key)}" data-throttle-next="${isThrottled ? '0' : '1'}" data-throttle-name="${esc(item.name)}">${isThrottled ? '🚦 已限速下载' : '🚦 加入限速'}</button>`
+        : '';
       return `
         <div class="seg-wrap">
           <div class="seg-group" data-key="${esc(item.key)}" data-name="${esc(item.name)}">
@@ -920,7 +1054,10 @@
             <button class="seg-btn ${cAuto}" data-pol="AUTO">🤖 智能默认</button>
             <button class="seg-btn ${cPrx}" data-pol="PROXY">🚀 走加速器</button>
           </div>
-          ${unlockHtml}
+          <div style="display:flex;align-items:center;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+            ${throttleBtn}
+            ${unlockHtml}
+          </div>
         </div>
       `;
     }
@@ -940,6 +1077,22 @@
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           unlockManual(btn.dataset.unlock, btn.dataset.uname);
+        });
+      });
+      container.querySelectorAll('[data-throttle-key]').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const key = btn.dataset.throttleKey;
+          const next = btn.dataset.throttleNext === '1';
+          const name = btn.dataset.throttleName || key;
+          const res = await apiPost('/api/toggle_app_throttle', { key, enabled: next });
+          if (res.ok) {
+            STATE = res.state;
+            renderAll();
+            showToast(next ? `🚦 已将「${name}」加入智能限速` : `已取消「${name}」的限速`);
+          } else {
+            showToast(res.error || '操作失败');
+          }
         });
       });
     }
@@ -1235,8 +1388,83 @@
       });
     }
 
+    function renderThrottlePanel() {
+      if (!STATE || !STATE.throttle) return;
+      const t = STATE.throttle;
+      const card = document.getElementById('throttleSection');
+      const toggle = document.getElementById('throttleEnabledToggle');
+      const sleepToggle = document.getElementById('sleepFullSpeedToggle');
+      const sleepBar = document.getElementById('sleepModeBar');
+      const autoDl = document.getElementById('autoDownloadersToggle');
+      const metrics = document.getElementById('throttleMetrics');
+      const reason = document.getElementById('throttleReason');
+      const manualWrap = document.getElementById('manualLimitWrap');
+      const manualInput = document.getElementById('manualLimitInput');
+
+      card.classList.toggle('active', !!t.enabled);
+      toggle.checked = !!t.enabled;
+      const sleepOn = !!t.sleep_full_speed;
+      if (sleepToggle) sleepToggle.checked = sleepOn;
+      if (sleepBar) sleepBar.classList.toggle('on', sleepOn);
+      autoDl.checked = !!t.auto_include_downloaders;
+      document.getElementById('btnThrottleAuto').classList.toggle('active', t.mode === 'auto');
+      document.getElementById('btnThrottleManual').classList.toggle('active', t.mode === 'manual');
+      manualWrap.style.display = t.mode === 'manual' ? 'inline-flex' : 'none';
+      if (document.activeElement !== manualInput) {
+        manualInput.value = t.manual_limit_mbs || 10;
+      }
+      document.querySelectorAll('.t-isp-btn').forEach(btn => {
+        const v = parseFloat(btn.dataset.isp || '0');
+        btn.classList.toggle('active', Math.abs((t.isp_max_mbs || 0) - v) < 0.2);
+      });
+
+      const wifiText = t.wifi_tx_mbps > 0
+        ? `📶 Wi-Fi ${t.wifi_band || ''} ${t.wifi_tx_mbps} Mbps（有效约 ${t.wifi_effective_mbs.toFixed(1)} MB/s）`
+        : `📶 基准上限约 ${t.base_max_mbs.toFixed(1)} MB/s`;
+
+      let rttClass = 'good';
+      let rttText = '路由器延迟：待检测';
+      if (t.gateway_lost) {
+        rttClass = 'bad';
+        rttText = '⚠️ 路由器丢包/拥塞';
+      } else if (t.gateway_rtt_ms != null) {
+        rttClass = t.gateway_rtt_ms >= 80 ? 'bad' : (t.gateway_rtt_ms >= 45 ? 'warn' : 'good');
+        rttText = `📡 路由器延迟 ${t.gateway_rtt_ms} ms`;
+      }
+
+      const mediaClass = t.media_active ? 'media' : '';
+      const mediaText = t.media_active
+        ? `🎵 影音活跃：${(t.media_labels || []).join('、') || '播放中'}`
+        : '💤 暂无影音播放';
+
+      const capText = !t.enabled
+        ? '🚦 限速未开启'
+        : (sleepOn
+            ? '🌙 睡觉全速模式（100% Wi-Fi 给网盘）'
+            : (t.effective_limit_mbs > 0
+                ? `🚦 当前下载上限：${t.effective_pct}%（${t.effective_limit_mbs.toFixed(1)} MB/s）`
+                : '🚀 当前分配 100%（全速下载）'));
+
+      const liveText = t.enabled
+        ? `⚡ 限速通道实时：${fmtSpeed(t.current_dl_bps || 0)}（${t.active_conns || 0} 连接）`
+        : '';
+
+      metrics.innerHTML = [
+        `<span class="t-pill">${esc(wifiText)}</span>`,
+        `<span class="t-pill ${rttClass}">${esc(rttText)}</span>`,
+        `<span class="t-pill ${mediaClass}">${esc(mediaText)}</span>`,
+        `<span class="t-pill ${t.enabled ? 'good' : ''}">${esc(capText)}</span>`,
+        liveText ? `<span class="t-pill">${esc(liveText)}</span>` : '',
+      ].join('');
+
+      reason.textContent = t.enabled
+        ? `策略状态：${t.reason}（当前纳管 ${t.throttled_count || 0} 项下载规则）`
+        : '开启后，听歌/看视频时会自动给下载软件限速并留出 20%–35% Wi-Fi 余量；不看视频时自动放开全速。';
+    }
+
     function renderAll() {
       renderTopAndTotals();
+      renderThrottlePanel();
       renderTrafficAlerts();
       if (currentTab === 'traffic') renderTrafficTab();
       else if (currentTab === 'apps') renderAppsTab();
@@ -1266,6 +1494,48 @@
         renderAll();
         showToast(enabled ? '🤖 已开启全自动智能托管！后台正在实测 Wi-Fi 直连速度并自动优化' : '已关闭全自动智能托管');
       }
+    });
+
+    async function updateThrottleConfig(patch, toastMsg) {
+      const res = await apiPost('/api/set_throttle_config', patch);
+      if (res.ok) {
+        STATE = res.state;
+        renderAll();
+        if (toastMsg) showToast(toastMsg);
+      } else {
+        showToast(res.error || '限速配置更新失败');
+      }
+    }
+
+    document.getElementById('throttleEnabledToggle').addEventListener('change', (e) => {
+      const on = e.target.checked;
+      updateThrottleConfig({ enabled: on }, on ? '🎵 已开启影音优先智能限速！新建立的下载连接将自动受控' : '已关闭下载限速');
+    });
+    document.getElementById('sleepFullSpeedToggle').addEventListener('change', (e) => {
+      const on = e.target.checked;
+      updateThrottleConfig(
+        { sleep_full_speed: on },
+        on ? '🌙 已开启睡觉全速下载！家里 100% Wi-Fi 带宽已全部放开给网盘' : '☀️ 已关闭睡觉全速下载，恢复影音优先防卡顿保护'
+      );
+    });
+    document.querySelectorAll('.t-mode-btn[data-tmode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.tmode;
+        updateThrottleConfig({ mode }, mode === 'auto' ? '已切换为自动按 Wi-Fi 与影音动态调速' : '已切换为手动固定限速');
+      });
+    });
+    document.querySelectorAll('.t-isp-btn[data-isp]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const v = parseFloat(btn.dataset.isp || '0');
+        updateThrottleConfig({ isp_max_mbs: v }, v > 0 ? `已设定宽带上限参考为 ${v} MB/s` : '已切换为自动根据 Wi-Fi 速率测算');
+      });
+    });
+    document.getElementById('btnApplyManualLimit').addEventListener('click', () => {
+      const v = parseFloat(document.getElementById('manualLimitInput').value || '10');
+      updateThrottleConfig({ mode: 'manual', manual_limit_mbs: Math.max(0.5, v) }, `已设置固定下载限速 ${Math.max(0.5, v)} MB/s`);
+    });
+    document.getElementById('autoDownloadersToggle').addEventListener('change', (e) => {
+      updateThrottleConfig({ auto_include_downloaders: e.target.checked }, e.target.checked ? '已开启自动纳管常见下载软件' : '已改为仅限速手动选中的软件');
     });
 
     document.querySelectorAll('input[data-preset]').forEach(inp => {
